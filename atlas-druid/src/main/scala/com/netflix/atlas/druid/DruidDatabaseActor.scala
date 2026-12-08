@@ -776,8 +776,10 @@ object DruidDatabaseActor {
 
           // Add to the filter to remove rows that don't include the metric we're aggregating.
           // This reduces what needs to be merged and passed back to the broker, improving query
-          // performance. This filter cannot be used with the spectatorHistogram type in druid.
-          val metricValueFilter = Query.Not(Query.Equal(name, "0")).and(Query.HasKey(name))
+          // performance, and keeps groups without a value for the metric out of grouped results.
+          // Rows with a value of 0 are kept so a measured zero can be told apart from missing
+          // data. This filter cannot be used with the spectatorHistogram type in druid.
+          val metricValueFilter = Query.HasKey(name)
           val finalQueryWithFilter =
             if (m.metric.isHistogram || m.metric.isSketch) finalQuery
             else finalQuery.and(metricValueFilter)
