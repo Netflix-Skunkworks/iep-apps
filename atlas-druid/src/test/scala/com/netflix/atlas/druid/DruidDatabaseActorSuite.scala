@@ -321,6 +321,35 @@ class DruidDatabaseActorSuite extends FunSuite {
     queries.forall(_._3.asInstanceOf[TimeseriesQuery].context == toTestDruidQueryContext(expr))
   }
 
+  test("toDruidQueries: metric value filter keeps measured zeros") {
+    val expr = DataExpr.Sum(Query.Equal("name", "m2"))
+    val queries = toDruidQueries(metadata, toTestDruidQueryContext(expr), context, expr)
+    assertEquals(queries.size, 1)
+    val json = Json.encode(queries.head._3)
+
+    // Rows without a value for the metric are still filtered out
+    assert(json.contains("""{"dimension":"m2","value":"","type":"selector"}"""))
+    assert(json.contains("""{"dimension":"m2","type":"selector"}"""))
+
+    // Rows with a value of 0 are not
+    assert(!json.contains("""{"dimension":"m2","value":"0","type":"selector"}"""))
+  }
+
+  test("toDruidQueries: no metric value filter for histograms") {
+    val md = Metadata(
+      List(
+        DatasourceMetadata(
+          "ds_1",
+          Datasource(List("a"), List(DruidClient.Metric("h1", "spectatorHistogramTimer")))
+        )
+      )
+    )
+    val expr = DataExpr.Sum(Query.Equal("name", "h1"))
+    val queries = toDruidQueries(md, toTestDruidQueryContext(expr), context, expr)
+    assertEquals(queries.size, 1)
+    assert(!Json.encode(queries.head._3).contains(""""dimension":"h1""""))
+  }
+
   private val sketchMetric = DruidClient.Metric("uniq", "HLLSketchMerge")
 
   private val sketchMetadata = Metadata(
