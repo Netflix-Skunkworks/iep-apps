@@ -15,6 +15,7 @@
  */
 package com.netflix.atlas.aggregator
 
+import com.netflix.atlas.core.util.FastGzipOutputStream
 import com.netflix.atlas.core.util.RefIntHashMap
 import com.netflix.atlas.pekko.StreamOps
 import com.netflix.iep.config.ConfigListener
@@ -188,29 +189,32 @@ object ShardedAggregatorService {
     }
     java.util.Arrays.sort(strings.asInstanceOf[Array[AnyRef]])
 
-    // Start generating output
+    // Start generating output. The request is sent with `Content-Encoding: gzip`, so the
+    // body has to be compressed.
     val baos = PekkoClient.getOrCreateStream
-    Using.resource(PekkoClient.factory.createGenerator(ObjectWriteContext.empty, baos)) { gen =>
-      gen.writeStartArray()
-      gen.writeNumber(strings.length)
-      var i = 0
-      while (i < strings.length) {
-        gen.writeString(strings(i))
-        stringTable.put(strings(i), i)
-        i += 1
-      }
-
-      batch.foreach { entry =>
-        val id = entry.id
-        gen.writeNumber(id.size())
-        id.forEach { (k, v) =>
-          gen.writeNumber(stringTable.get(k, -1))
-          gen.writeNumber(stringTable.get(v, -1))
+    Using.resource(new FastGzipOutputStream(baos)) { out =>
+      Using.resource(PekkoClient.factory.createGenerator(ObjectWriteContext.empty, out)) { gen =>
+        gen.writeStartArray()
+        gen.writeNumber(strings.length)
+        var i = 0
+        while (i < strings.length) {
+          gen.writeString(strings(i))
+          stringTable.put(strings(i), i)
+          i += 1
         }
-        gen.writeNumber(entry.op)
-        gen.writeNumber(entry.value)
+
+        batch.foreach { entry =>
+          val id = entry.id
+          gen.writeNumber(id.size())
+          id.forEach { (k, v) =>
+            gen.writeNumber(stringTable.get(k, -1))
+            gen.writeNumber(stringTable.get(v, -1))
+          }
+          gen.writeNumber(entry.op)
+          gen.writeNumber(entry.value)
+        }
+        gen.writeEndArray()
       }
-      gen.writeEndArray()
     }
 
     ByteString.fromArrayUnsafe(baos.toByteArray)
