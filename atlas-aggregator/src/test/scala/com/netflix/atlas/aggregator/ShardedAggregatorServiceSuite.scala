@@ -74,4 +74,15 @@ class ShardedAggregatorServiceSuite extends FunSuite {
     val expected = id.withTag(Tag.of("atlas.dstype", "sum"))
     assertEquals(service.lookup.counter(expected).actualCount(), 42.0)
   }
+
+  // The shard count can be zero, or the traffic ratio set before the shards are, so there
+  // may be no queues to offer to.
+  test("offer with no queues is not accepted") {
+    val registry = new NoopRegistry
+    val client = new PekkoClient(registry, system)
+    val config = ConfigFactory.parseString("queue-size = 10\nbatch-size = 10")
+    val manager = new ShardedAggregatorService.QueueManager(registry, config, client)
+    val id = Id.create("cpu").withTag("app", "www")
+    assertEquals(manager.offer(UpdateEntry(id, 0, 42.0)), false)
+  }
 }
