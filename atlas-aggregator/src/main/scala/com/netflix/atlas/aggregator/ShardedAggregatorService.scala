@@ -84,20 +84,17 @@ class ShardedAggregatorService(
   }
 
   override def add(id: Id, value: Double): Unit = {
-    if (shouldUpdateLocally)
+    if (shouldUpdateLocally || !update(id, ADD, value))
       localService.add(id, value)
-    else
-      update(id, ADD, value)
   }
 
   override def max(id: Id, value: Double): Unit = {
-    if (shouldUpdateLocally)
+    if (shouldUpdateLocally || !update(id, MAX, value))
       localService.max(id, value)
-    else
-      update(id, MAX, value)
   }
 
-  private def update(id: Id, op: Int, value: Double): Unit = {
+  /** Returns true if the update was sent to a shard, false if it has to be handled locally. */
+  private def update(id: Id, op: Int, value: Double): Boolean = {
     val entry = UpdateEntry(id, op, value)
     queueManager.offer(entry)
   }
@@ -164,10 +161,21 @@ object ShardedAggregatorService {
       encodeEntries(batch.asInstanceOf[Seq[UpdateEntry]])
     }
 
-    def offer(entry: UpdateEntry): Unit = {
+    /**
+      * Offer the entry to the queue of the shard for the id. Returns false if there are no
+      * shards, for example before the first config update or if the count is 0, or if the
+      * queue for the shard has been closed by a concurrent config update, so the caller can
+      * handle the entry itself. An entry dropped because the queue is full is still counted
+      * as accepted.
+      */
+    def offer(entry: UpdateEntry): Boolean = {
       val qs = queues
-      val i = Hash64.reduce(entry.id.hashCode(), qs.size)
-      qs(i).queue.offer(entry)
+      if (qs.isEmpty) {
+        false
+      } else {
+        val i = Hash64.reduce(entry.id.hashCode(), qs.size)
+        qs(i).queue.offer(entry)
+      }
     }
   }
 
