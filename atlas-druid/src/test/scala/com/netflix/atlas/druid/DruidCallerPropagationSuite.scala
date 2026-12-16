@@ -39,6 +39,7 @@ import org.apache.pekko.http.scaladsl.model.HttpRequest
 import org.apache.pekko.http.scaladsl.model.HttpResponse
 import org.apache.pekko.http.scaladsl.model.StatusCodes
 import org.apache.pekko.http.scaladsl.model.Uri
+import org.apache.pekko.http.scaladsl.model.headers.RawHeader
 import org.apache.pekko.pattern.ask
 import org.apache.pekko.stream.scaladsl.Flow
 import org.apache.pekko.util.Timeout
@@ -138,6 +139,37 @@ class DruidCallerPropagationSuite extends FunSuite {
     val request = toDataRequest("/api/v1/graph?q=name,m1,:eq,:sum", CallerContext.Anonymous)
     Await.result((ref ? request).mapTo[DataResponse], Duration.Inf)
     assertEquals(queryTokens(requests), List(None))
+  }
+
+  test("fetch relays the incoming B3 context to each Druid query") {
+    val requests = new ConcurrentLinkedQueue[HttpRequest]
+    val ref = newActor(requests)
+    val headers = List(
+      RawHeader("X-B3-TraceId", "463ac35c9f6413ad48485a3953bb6124"),
+      RawHeader("X-B3-SpanId", "a2fb4a1d1a96d312"),
+      RawHeader("X-B3-Sampled", "0")
+    )
+    val inbound = HttpRequest(
+      uri = Uri("/api/v2/fetch?q=name,m1,:eq,:sum,name,m1,:eq,:sum,(,a,),:by"),
+      headers = headers :+ RawHeader("X-Request-Id", "atlas-ingress")
+    )
+    val grapher = Grapher(DefaultSettings(config))
+    val request = DataRequest(grapher.toGraphConfig(inbound, caller))
+    Await.result((ref ? request).mapTo[DataResponse], Duration.Inf)
+
+    val queries = requests.asScala.toList.filter(_.method == HttpMethods.POST)
+    assertEquals(queries.size, 2)
+    queries.foreach { query =>
+      assertEquals(query.headers.filter(_.lowercaseName().startsWith("x-b3-")).toList, headers)
+      assert(!query.headers.exists(_.is("x-request-id")))
+    }
+
+    requests.clear()
+    val unrelated = toDataRequest("/api/v1/graph?q=name,m1,:eq,:sum", caller)
+    Await.result((ref ? unrelated).mapTo[DataResponse], Duration.Inf)
+    val unrelatedQueries = requests.asScala.toList.filter(_.method == HttpMethods.POST)
+    assertEquals(unrelatedQueries.size, 1)
+    assert(!unrelatedQueries.head.headers.exists(_.is("x-b3-traceid")))
   }
 
   test("list values request relays the e2e token to druid") {

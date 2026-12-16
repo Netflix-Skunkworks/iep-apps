@@ -20,6 +20,7 @@ import org.apache.pekko.NotUsed
 import org.apache.pekko.actor.Actor
 import org.apache.pekko.actor.ActorRef
 import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.http.scaladsl.model.HttpHeader
 import org.apache.pekko.stream.scaladsl.Sink
 import org.apache.pekko.stream.scaladsl.Source
 import com.netflix.atlas.core.db.TimeSeriesBuffer
@@ -317,8 +318,9 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
       // Relay the end-to-end token from the incoming request, if there was one, so the
       // druid calls can be authorized based on the initial caller
       val token = request.config.flatMap(_.caller.forwardedToken)
+      val b3Headers = request.config.fold(List.empty[HttpHeader])(_.b3Headers)
       val druidQueries = request.exprs.map { expr =>
-        fetchData(druidQueryContext, context, expr, token).map(ts => expr -> ts)
+        fetchData(druidQueryContext, context, expr, token, b3Headers).map(ts => expr -> ts)
       }
       Source(druidQueries)
         .flatMapMerge(Int.MaxValue, v => v)
@@ -339,7 +341,8 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
     druidQueryContext: Map[String, String],
     context: EvalContext,
     expr: DataExpr,
-    token: Option[String]
+    token: Option[String],
+    b3Headers: List[HttpHeader]
   ): Source[List[TimeSeries], NotUsed] = {
     // Adjust start time for druid fetch to avoid alignment issue of /v2/fetch chunks
     val druidContext = context.copy(start = context.start - context.step)
@@ -362,7 +365,7 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
           else
             createValueMapper(normalizeRates, metricContext, expr)
         val accumulator = new TimeSeriesAccumulator(tags, metricContext, maxDataSize, valueMapper)
-        client.parseDatapoints(groupByQuery, token)(accumulator).map { acc =>
+        client.parseDatapoints(groupByQuery, token, b3Headers)(accumulator).map { acc =>
           val candidates = acc.result()
           // See behavior on multi-value dimensions:
           // http://druid.io/docs/latest/querying/groupbyquery.html
