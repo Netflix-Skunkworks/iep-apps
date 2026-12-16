@@ -15,8 +15,8 @@
  */
 package com.netflix.atlas.aggregator
 
-import com.netflix.atlas.core.util.FastGzipOutputStream
 import com.netflix.atlas.core.util.RefIntHashMap
+import com.netflix.atlas.pekko.ContentCoding
 import com.netflix.atlas.pekko.StreamOps
 import com.netflix.iep.config.ConfigListener
 import com.netflix.iep.config.DynamicConfigManager
@@ -114,6 +114,7 @@ object ShardedAggregatorService {
 
     private val queueSize = config.getInt("queue-size")
     private val batchSize = config.getInt("batch-size")
+    private val coding = ContentCoding.parse(config.getString("compression"))
 
     @volatile private var queues: ArraySeq[UpdateQueue] = ArraySeq.empty
 
@@ -141,7 +142,10 @@ object ShardedAggregatorService {
     }
 
     private def createQueue(uriStr: String): StreamOps.BlockingSourceQueue[UpdateEntry] = {
-      logger.info(s"creating queue: $uriStr (queue-size: $queueSize, batch-size: $batchSize)")
+      logger.info(
+        s"creating queue: $uriStr (queue-size: $queueSize, batch-size: $batchSize, " +
+          s"compression: $coding)"
+      )
       implicit val system: ActorSystem = client.system
       val uri = Uri(uriStr)
       val id = uri.authority.host.address()
@@ -150,15 +154,15 @@ object ShardedAggregatorService {
         .wrapBlockingQueue(registry, id, queue)
         .groupedWithin(batchSize, FiniteDuration(2, TimeUnit.SECONDS))
         .map { batch =>
-          new PekkoClient.RequestTuple(uri, id, batch, encode)
+          new PekkoClient.RequestTuple(uri, id, coding, batch, encode)
         }
         .via(client.createPublisherFlow)
         .toMat(Sink.ignore)(Keep.left)
         .run()
     }
 
-    private def encode(batch: AnyRef): ByteString = {
-      encodeEntries(batch.asInstanceOf[Seq[UpdateEntry]])
+    private def encode(batch: AnyRef, coding: ContentCoding): ByteString = {
+      encodeEntries(batch.asInstanceOf[Seq[UpdateEntry]], coding)
     }
 
     /**
@@ -179,7 +183,7 @@ object ShardedAggregatorService {
     }
   }
 
-  def encodeEntries(batch: Seq[UpdateEntry]): ByteString = {
+  def encodeEntries(batch: Seq[UpdateEntry], coding: ContentCoding): ByteString = {
     // Create string table
     val stringTable = new RefIntHashMap[String]()
     batch.foreach { entry =>
@@ -197,10 +201,10 @@ object ShardedAggregatorService {
     }
     java.util.Arrays.sort(strings.asInstanceOf[Array[AnyRef]])
 
-    // Start generating output. The request is sent with `Content-Encoding: gzip`, so the
-    // body has to be compressed.
+    // Start generating output. The request is sent with the headers of the coding, so the
+    // body has to be compressed with it.
     val baos = PekkoClient.getOrCreateStream
-    Using.resource(new FastGzipOutputStream(baos)) { out =>
+    Using.resource(coding.wrap(baos)) { out =>
       Using.resource(PekkoClient.factory.createGenerator(ObjectWriteContext.empty, out)) { gen =>
         gen.writeStartArray()
         gen.writeNumber(strings.length)

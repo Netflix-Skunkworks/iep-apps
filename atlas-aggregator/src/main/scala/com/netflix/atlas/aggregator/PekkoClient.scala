@@ -19,6 +19,7 @@ import tools.jackson.core.StreamReadFeature
 import tools.jackson.core.StreamWriteFeature
 import tools.jackson.dataformat.smile.SmileFactory
 import com.netflix.atlas.pekko.AccessLogger
+import com.netflix.atlas.pekko.ContentCoding
 import com.netflix.atlas.pekko.CustomMediaTypes
 import com.netflix.atlas.pekko.StreamOps
 import com.netflix.atlas.pekko.ThreadPools
@@ -31,8 +32,6 @@ import org.apache.pekko.http.scaladsl.model.HttpMethods
 import org.apache.pekko.http.scaladsl.model.HttpRequest
 import org.apache.pekko.http.scaladsl.model.HttpResponse
 import org.apache.pekko.http.scaladsl.model.Uri
-import org.apache.pekko.http.scaladsl.model.headers.HttpEncodings
-import org.apache.pekko.http.scaladsl.model.headers.`Content-Encoding`
 import org.apache.pekko.stream.Attributes
 import org.apache.pekko.stream.RestartSettings
 import org.apache.pekko.stream.scaladsl.Flow
@@ -96,16 +95,30 @@ object PekkoClient {
 
   val VoidInstance: Void = null.asInstanceOf[Void]
 
-  private val headers = List(`Content-Encoding`(HttpEncodings.gzip))
-
-  class RequestTuple(uri: Uri, id: String, payload: AnyRef, encode: AnyRef => ByteString) {
+  /**
+    * A request to publish a payload. The headers and the body are both from `coding`, so
+    * they cannot disagree, the receiver rejects a body that is not compressed as it says.
+    *
+    * @param coding
+    *     How the body of the request is compressed.
+    * @param encode
+    *     Encode the payload to bytes, compressed with the coding that is passed to it.
+    */
+  class RequestTuple(
+    uri: Uri,
+    id: String,
+    coding: ContentCoding,
+    payload: AnyRef,
+    encode: (AnyRef, ContentCoding) => ByteString
+  ) {
 
     private val promise: Promise[Void] = Promise()
     private var logger: AccessLogger = _
 
     def mkRequest(): HttpRequest = {
-      val entity = HttpEntity(CustomMediaTypes.`application/x-jackson-smile`, encode(payload))
-      val request = HttpRequest(HttpMethods.POST, uri, headers, entity)
+      val entity =
+        HttpEntity(CustomMediaTypes.`application/x-jackson-smile`, encode(payload, coding))
+      val request = HttpRequest(HttpMethods.POST, uri, coding.headers, entity)
       logger = AccessLogger.newClientLogger(id, request)
       request
     }
