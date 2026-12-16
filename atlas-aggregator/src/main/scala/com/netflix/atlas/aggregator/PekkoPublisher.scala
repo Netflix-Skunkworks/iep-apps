@@ -19,7 +19,7 @@ import org.apache.pekko.http.scaladsl.model.Uri
 import org.apache.pekko.util.ByteString
 import tools.jackson.core.JsonGenerator
 import tools.jackson.core.ObjectWriteContext
-import com.netflix.atlas.core.util.FastGzipOutputStream
+import com.netflix.atlas.pekko.ContentCoding
 import com.netflix.spectator.api.Measurement
 import com.netflix.spectator.atlas.Publisher
 import com.netflix.spectator.atlas.impl.EvalPayload
@@ -43,6 +43,7 @@ class PekkoPublisher(config: AggrConfig, client: PekkoClient) extends Publisher 
 
   private val pubConfig = config.config.getConfig("atlas.aggregator.publisher")
   private val queueSize = pubConfig.getInt("queue-size")
+  private val coding = ContentCoding.parse(pubConfig.getString("compression"))
 
   private val atlasClient = client.createPublisherQueue("publisher-atlas", queueSize)
   private val lwcClient = client.createPublisherQueue("publisher-lwc", queueSize)
@@ -50,7 +51,7 @@ class PekkoPublisher(config: AggrConfig, client: PekkoClient) extends Publisher 
   override def init(): Unit = {}
 
   override def publish(payload: PublishPayload): CompletableFuture[Void] = {
-    val t = new RequestTuple(atlasUri, "publisher-atlas", payload, encode)
+    val t = new RequestTuple(atlasUri, "publisher-atlas", coding, payload, encode)
     if (atlasClient.offer(t))
       CompletableFuture.completedFuture(VoidInstance)
     else
@@ -58,7 +59,7 @@ class PekkoPublisher(config: AggrConfig, client: PekkoClient) extends Publisher 
   }
 
   override def publish(payload: EvalPayload): CompletableFuture[Void] = {
-    val t = new RequestTuple(evalUri, "publisher-lwc", payload, encode)
+    val t = new RequestTuple(evalUri, "publisher-lwc", coding, payload, encode)
     if (lwcClient.offer(t))
       CompletableFuture.completedFuture(VoidInstance)
     else
@@ -74,9 +75,9 @@ class PekkoPublisher(config: AggrConfig, client: PekkoClient) extends Publisher 
 object PekkoPublisher {
 
   /** Encode publish payload to a byte array. */
-  private def encode(payload: AnyRef): ByteString = {
+  private[aggregator] def encode(payload: AnyRef, coding: ContentCoding): ByteString = {
     val baos = PekkoClient.getOrCreateStream
-    Using.resource(new FastGzipOutputStream(baos)) { out =>
+    Using.resource(coding.wrap(baos)) { out =>
       Using.resource(PekkoClient.factory.createGenerator(ObjectWriteContext.empty, out)) { gen =>
         payload match {
           case p: PublishPayload => encode(gen, p)
