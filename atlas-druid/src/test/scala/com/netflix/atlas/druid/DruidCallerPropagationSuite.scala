@@ -34,6 +34,7 @@ import munit.FunSuite
 import org.apache.pekko.actor.ActorRef
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.Props
+import org.apache.pekko.http.scaladsl.model.HttpHeader
 import org.apache.pekko.http.scaladsl.model.HttpMethods
 import org.apache.pekko.http.scaladsl.model.HttpRequest
 import org.apache.pekko.http.scaladsl.model.HttpResponse
@@ -141,14 +142,13 @@ class DruidCallerPropagationSuite extends FunSuite {
     assertEquals(queryTokens(requests), List(None))
   }
 
-  test("fetch relays the incoming B3 context to each Druid query") {
+  /**
+    * Send a fetch that produces two Druid queries with the given headers on the incoming request
+    * and return the queries that were sent to Druid.
+    */
+  private def fetchQueries(headers: List[RawHeader]): List[HttpRequest] = {
     val requests = new ConcurrentLinkedQueue[HttpRequest]
     val ref = newActor(requests)
-    val headers = List(
-      RawHeader("X-B3-TraceId", "463ac35c9f6413ad48485a3953bb6124"),
-      RawHeader("X-B3-SpanId", "a2fb4a1d1a96d312"),
-      RawHeader("X-B3-Sampled", "0")
-    )
     val inbound = HttpRequest(
       uri = Uri("/api/v2/fetch?q=name,m1,:eq,:sum,name,m1,:eq,:sum,(,a,),:by"),
       headers = headers :+ RawHeader("X-Request-Id", "atlas-ingress")
@@ -159,17 +159,76 @@ class DruidCallerPropagationSuite extends FunSuite {
 
     val queries = requests.asScala.toList.filter(_.method == HttpMethods.POST)
     assertEquals(queries.size, 2)
-    queries.foreach { query =>
+    queries
+  }
+
+  test("fetch relays the incoming B3 context to each Druid query") {
+    val headers = List(
+      RawHeader("X-B3-TraceId", "463ac35c9f6413ad48485a3953bb6124"),
+      RawHeader("X-B3-SpanId", "a2fb4a1d1a96d312"),
+      RawHeader("X-B3-Sampled", "0")
+    )
+    fetchQueries(headers).foreach { query =>
       assertEquals(query.headers.filter(_.lowercaseName().startsWith("x-b3-")).toList, headers)
       assert(!query.headers.exists(_.is("x-request-id")))
     }
+  }
 
-    requests.clear()
-    val unrelated = toDataRequest("/api/v1/graph?q=name,m1,:eq,:sum", caller)
-    Await.result((ref ? unrelated).mapTo[DataResponse], Duration.Inf)
-    val unrelatedQueries = requests.asScala.toList.filter(_.method == HttpMethods.POST)
-    assertEquals(unrelatedQueries.size, 1)
-    assert(!unrelatedQueries.head.headers.exists(_.is("x-b3-traceid")))
+  /** Names of the headers that Atlas treats as trace context, baggage is intentionally absent. */
+  private val traceHeaderNames = Set(
+    "traceparent",
+    "tracestate",
+    "b3",
+    "x-b3-traceid",
+    "x-b3-spanid",
+    "x-b3-parentspanid",
+    "x-b3-sampled",
+    "x-b3-flags"
+  )
+
+  private def relayedTraceHeaders(query: HttpRequest): List[HttpHeader] = {
+    query.headers.filter(h => traceHeaderNames.contains(h.lowercaseName())).toList
+  }
+
+  test("fetch relays the incoming W3C trace context to each Druid query") {
+    val headers = List(
+      RawHeader("traceparent", "00-463ac35c9f6413ad48485a3953bb6124-a2fb4a1d1a96d312-00"),
+      RawHeader("tracestate", "congo=t61rcWkgMzE")
+    )
+    fetchQueries(headers).foreach { query =>
+      assertEquals(relayedTraceHeaders(query), headers)
+      assert(!query.headers.exists(_.is("x-request-id")))
+    }
+  }
+
+  test("fetch relays the single header B3 and the remaining B3 headers to each Druid query") {
+    val headers = List(
+      RawHeader("b3", "463ac35c9f6413ad48485a3953bb6124-a2fb4a1d1a96d312-1-b7ad6b7169203331"),
+      RawHeader("X-B3-ParentSpanId", "b7ad6b7169203331"),
+      RawHeader("X-B3-Flags", "1")
+    )
+    fetchQueries(headers).foreach { query =>
+      assertEquals(relayedTraceHeaders(query), headers)
+    }
+  }
+
+  test("fetch does not relay baggage to the Druid queries") {
+    val trace = RawHeader("traceparent", "00-463ac35c9f6413ad48485a3953bb6124-a2fb4a1d1a96d312-01")
+    val headers = List(trace, RawHeader("baggage", "userId=alice"))
+    fetchQueries(headers).foreach { query =>
+      assertEquals(relayedTraceHeaders(query), List(trace))
+      assert(!query.headers.exists(_.is("baggage")))
+    }
+  }
+
+  test("request without trace context does not set trace headers") {
+    val requests = new ConcurrentLinkedQueue[HttpRequest]
+    val ref = newActor(requests)
+    val request = toDataRequest("/api/v1/graph?q=name,m1,:eq,:sum", caller)
+    Await.result((ref ? request).mapTo[DataResponse], Duration.Inf)
+    val queries = requests.asScala.toList.filter(_.method == HttpMethods.POST)
+    assertEquals(queries.size, 1)
+    assertEquals(relayedTraceHeaders(queries.head), Nil)
   }
 
   test("list values request relays the e2e token to druid") {

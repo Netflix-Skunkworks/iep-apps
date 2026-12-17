@@ -4,7 +4,7 @@ import sbt._
 
 object Dependencies {
   object Versions {
-    val atlas      = "1.9.0-rc.25"
+    val atlas      = "1.9.0-rc.26"
     val aws2       = "2.57.3"
     val iep        = "6.0.9"
     val log4j      = "2.26.1"
