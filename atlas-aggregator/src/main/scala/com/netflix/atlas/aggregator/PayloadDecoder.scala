@@ -87,6 +87,10 @@ class PayloadDecoder(
     var numDatapoints = 0
     var numDropped = 0
 
+    // Reused for every datapoint in the payload. Avoids allocating an Either, a Tuple2 and
+    // a boxed Integer for each datapoint, which is a measurable cost at high datapoint rates.
+    val decoded = new Decoded
+
     requireNextToken(parser, JsonToken.START_ARRAY)
     val numStrings = nextInt(parser)
     val strings = loadStringTable(numStrings, parser)
@@ -96,27 +100,27 @@ class PayloadDecoder(
     while (t != null && t != JsonToken.END_ARRAY) {
       numDatapoints += 1
       val numTags = parser.getIntValue
-      val result = loadTags(numTags, strings, nameIdx, parser)
+      loadTags(numTags, strings, nameIdx, parser, decoded)
       val value = nextDouble(parser)
-      result match {
-        case Left(vr) =>
-          validationResults += vr
-        case Right((id, op)) if id != null =>
-          op match {
-            case ADD =>
-              // Add the aggr tag to avoid values getting deduped on the backend
-              logger.debug(s"received updated, ADD $id $value")
-              aggregator.add(id, value)
-            case MAX =>
-              logger.debug(s"received updated, MAX $id $value")
-              aggregator.max(id, value)
-            case unk =>
-              throw new IllegalArgumentException(
-                s"unknown operation $unk, expected add ($ADD) or max ($MAX)"
-              )
-          }
-        case _ =>
-          numDropped += 1
+      if (decoded.failure != null) {
+        validationResults += decoded.failure
+      } else if (decoded.id != null) {
+        val id = decoded.id
+        decoded.op match {
+          case ADD =>
+            // Add the aggr tag to avoid values getting deduped on the backend
+            logger.debug(s"received updated, ADD $id $value")
+            aggregator.add(id, value)
+          case MAX =>
+            logger.debug(s"received updated, MAX $id $value")
+            aggregator.max(id, value)
+          case unk =>
+            throw new IllegalArgumentException(
+              s"unknown operation $unk, expected add ($ADD) or max ($MAX)"
+            )
+        }
+      } else {
+        numDropped += 1
       }
       t = parser.nextToken()
     }
@@ -142,12 +146,20 @@ class PayloadDecoder(
     -1
   }
 
+  /**
+    * Read the tags for one datapoint. The outcome is written to `out`: `failure` is set if
+    * validation failed, `id` is set if the datapoint should be processed, and if both are null
+    * the datapoint was dropped by a rollup policy.
+    */
   private def loadTags(
     n: Int,
     strings: Array[String],
     nameIdx: Int,
-    parser: JsonParser
-  ): Either[ValidationResult, (Id, Int)] = {
+    parser: JsonParser,
+    out: Decoded
+  ): Unit = {
+    out.id = null
+    out.failure = null
     var result: String = TagRule.Pass
     var numUserTags = 0
     var name: String = null
@@ -197,26 +209,25 @@ class PayloadDecoder(
         builder.add(tags(i), tags(i + 1))
         i += 2
       }
-      Left(ValidationResult.Fail("HasKeyRule", s"missing key 'name'", builder.result()))
+      out.failure = ValidationResult.Fail("HasKeyRule", s"missing key 'name'", builder.result())
     } else {
       val id = Id.unsafeCreate(name, tags, pos)
       if (result == TagRule.Pass) {
         // Validation of individual key/value pairs passed, now check rules for the
         // overall tag set
         if (numUserTags > maxUserTags) {
-          Left(
-            ValidationResult.Fail(
-              "MaxUserTagsRule",
-              s"too many user tags: $numUserTags > $maxUserTags",
-              IdMap(id)
-            )
+          out.failure = ValidationResult.Fail(
+            "MaxUserTagsRule",
+            s"too many user tags: $numUserTags > $maxUserTags",
+            IdMap(id)
           )
         } else {
-          Right(rollupFunction(id) -> op)
+          out.id = rollupFunction(id)
+          out.op = op
         }
       } else {
         // Tag rule check failed
-        Left(ValidationResult.Fail("KeyValueRule", result, IdMap(id)))
+        out.failure = ValidationResult.Fail("KeyValueRule", result, IdMap(id))
       }
     }
   }
@@ -226,6 +237,14 @@ object PayloadDecoder {
 
   case object NoValidation extends TagRule {
     override def validate(k: String, v: String): String = TagRule.Pass
+  }
+
+  /** Mutable holder for the outcome of decoding a single datapoint. Not thread safe. */
+  private final class Decoded {
+
+    var id: Id = _
+    var op: Int = 0
+    var failure: ValidationResult = _
   }
 
   case class Result(numDatapoints: Int, numDropped: Int, failures: List[ValidationResult])
