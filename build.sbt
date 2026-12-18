@@ -2,6 +2,7 @@ lazy val `iep-apps` = project.in(file("."))
   .configure(BuildSettings.profile)
   .aggregate(
     `atlas-aggregator`,
+    `atlas-aggregator-jmh`,
     `atlas-cloudwatch`,
     `atlas-druid`,
     `atlas-persistence`,
@@ -35,6 +36,13 @@ lazy val `atlas-aggregator` = project
     Dependencies.pekkoTestkit % "test",
     Dependencies.munit % "test"
   ))
+
+// Benchmarks for the atlas-aggregator payload decoder. Separate module so the JMH dependencies
+// and benchmark sources stay off the deployable aggregator classpath.
+lazy val `atlas-aggregator-jmh` = project
+  .configure(BuildSettings.profile)
+  .dependsOn(`atlas-aggregator`)
+  .enablePlugins(pl.project13.scala.sbt.SbtJmh)
 
 lazy val `atlas-cloudwatch` = project
   .configure(BuildSettings.profile)
