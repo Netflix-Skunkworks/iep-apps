@@ -104,11 +104,15 @@ class DruidClient(
     new IOException(s"request failed with status ${res.status.intValue()}")
   }
 
-  private def mkRequest(data: Any, token: Option[String]): HttpRequest = {
+  private def mkRequest(
+    data: Any,
+    token: Option[String],
+    traceHeaders: List[HttpHeader] = Nil
+  ): HttpRequest = {
     val json = Json.encode(data)
     logger.trace(s"raw request payload: $json")
     val entity = HttpEntity(MediaTypes.`application/json`, json)
-    val headers = `Accept-Encoding`(HttpEncodings.gzip) :: e2eTokenHeaders(token)
+    val headers = `Accept-Encoding`(HttpEncodings.gzip) :: (e2eTokenHeaders(token) ::: traceHeaders)
     HttpRequest(HttpMethods.POST, uri, headers = headers, entity = entity)
   }
 
@@ -246,13 +250,14 @@ class DruidClient(
     */
   def parseDatapoints[C <: DatapointConsumer](
     query: DataQuery,
-    token: Option[String]
+    token: Option[String],
+    traceHeaders: List[HttpHeader] = Nil
   )(consumer: C): Source[C, NotUsed] = {
     query match {
       case q: GroupByQuery =>
         val dimensions = q.dimensions.map(_.outputName)
         Source
-          .single(mkRequest(q, token))
+          .single(mkRequest(q, token, traceHeaders))
           .via(loggingClient)
           .map { data =>
             decodeGroupBy(dimensions, valueDecoder(q), data)(consumer)
@@ -260,7 +265,7 @@ class DruidClient(
           }
       case q: TimeseriesQuery =>
         Source
-          .single(mkRequest(q, token))
+          .single(mkRequest(q, token, traceHeaders))
           .via(loggingClient)
           .map { data =>
             Using
