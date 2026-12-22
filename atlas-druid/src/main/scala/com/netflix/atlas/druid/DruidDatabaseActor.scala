@@ -306,12 +306,7 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
       val druidQueryContext = toDruidQueryContext(request)
       val explanation = request.exprs
         .flatMap { expr =>
-          val offset = expr.offset.toMillis
-          val fetchContext =
-            if (offset == 0L) context
-            else {
-              context.copy(context.start - offset, context.end - offset)
-            }
+          val fetchContext = toFetchContext(context, expr)
           val exprStr = expr.toString()
           toDruidQueries(metadata, druidQueryContext, fetchContext, expr)
             .map {
@@ -325,6 +320,18 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
     } catch {
       case e: Exception => ref ! Failure(e)
     }
+  }
+
+  /**
+    * Context used to query druid for an expression. Shared by fetch and explain so the explained
+    * intervals are the ones that are queried.
+    */
+  private def toFetchContext(context: EvalContext, expr: DataExpr): EvalContext = {
+    // Adjust start time for druid fetch to avoid alignment issue of /v2/fetch chunks
+    val druidContext = context.copy(start = context.start - context.step)
+    val offset = expr.offset.toMillis
+    if (offset == 0L) druidContext
+    else druidContext.copy(druidContext.start - offset, druidContext.end - offset)
   }
 
   private def fetchData(ref: ActorRef, request: DataRequest): Unit = {
@@ -361,14 +368,8 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
     token: Option[String],
     traceHeaders: List[HttpHeader]
   ): Source[List[TimeSeries], NotUsed] = {
-    // Adjust start time for druid fetch to avoid alignment issue of /v2/fetch chunks
-    val druidContext = context.copy(start = context.start - context.step)
     val offset = expr.offset.toMillis
-    val fetchContext =
-      if (offset == 0L) druidContext
-      else {
-        druidContext.copy(druidContext.start - offset, druidContext.end - offset)
-      }
+    val fetchContext = toFetchContext(context, expr)
     val query = expr.query
 
     val druidQueries = toDruidQueries(metadata, druidQueryContext, fetchContext, expr).map {

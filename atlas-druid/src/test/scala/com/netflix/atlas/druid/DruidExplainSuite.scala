@@ -102,6 +102,19 @@ class DruidExplainSuite extends FunSuite {
     }
   }
 
+  test("explain intervals start one step before the requested start, as fetch does") {
+    val step = 60000L
+    val start = 1700000000000L - 1700000000000L % step
+    val uri = s"/api/v1/graph?q=name,m1,:eq,:sum&s=$start&e=${start + 10 * step}&step=PT1M"
+    explain(uri) match {
+      case vs: List[?] =>
+        val q = vs.head.asInstanceOf[Map[String, Any]]("druid-query").toString
+        val expected = java.time.Instant.ofEpochMilli(start - step).toString
+        assert(q.contains(expected), s"$expected not in $q")
+      case r => fail(s"unexpected response: $r")
+    }
+  }
+
   test("explain a query that cannot be planned replies with the failure") {
     // :all is not supported by druid
     val start = System.nanoTime()
