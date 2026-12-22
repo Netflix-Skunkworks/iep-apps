@@ -35,6 +35,7 @@ import com.typesafe.config.Config
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
+import scala.util.Failure
 
 class ExplainApi(config: Config, implicit val actorRefFactory: ActorRefFactory) extends WebApi {
 
@@ -50,16 +51,27 @@ class ExplainApi(config: Config, implicit val actorRefFactory: ActorRefFactory) 
         val graphCfg = grapher.toGraphConfig(ctx.request)
         dbRef
           .ask(ExplainRequest(DataRequest(graphCfg)))(Timeout(10.seconds))
-          .map { response =>
-            val json = Json.encode(response)
-            val entity = HttpEntity(MediaTypes.`application/json`, json)
-            RouteResult.Complete(HttpResponse(StatusCodes.OK, entity = entity))
-          }
+          .map(response => RouteResult.Complete(ExplainApi.toResponse(response)))
       }
     }
   }
 }
 
 object ExplainApi {
+
   case class ExplainRequest(dataRequest: DataRequest)
+
+  /**
+    * Convert the reply of the db actor. A failure is rethrown so the request handler picks the
+    * status for the exception, rather than the failure being encoded as the explanation.
+    */
+  private[druid] def toResponse(response: Any): HttpResponse = {
+    response match {
+      case Failure(t) => throw t
+      case _          =>
+        val json = Json.encode(response)
+        val entity = HttpEntity(MediaTypes.`application/json`, json)
+        HttpResponse(StatusCodes.OK, entity = entity)
+    }
+  }
 }

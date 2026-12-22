@@ -298,26 +298,33 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
   }
 
   private def explain(ref: ActorRef, request: DataRequest): Unit = {
-    val context = determineStepSize(metadata, request.context, request.exprs)
-    val druidQueryContext = toDruidQueryContext(request)
-    val explanation = request.exprs
-      .flatMap { expr =>
-        val offset = expr.offset.toMillis
-        val fetchContext =
-          if (offset == 0L) context
-          else {
-            context.copy(context.start - offset, context.end - offset)
-          }
-        val exprStr = expr.toString()
-        toDruidQueries(metadata, druidQueryContext, fetchContext, expr)
-          .map {
-            case (tags, _, q) => Map("data-expr" -> exprStr, "tags" -> tags, "druid-query" -> q)
-          }
-      }
-      .sortWith { (m1, m2) =>
-        m1("data-expr").asInstanceOf[String] < m2("data-expr").asInstanceOf[String]
-      }
-    ref ! explanation
+    // Like fetch, reply with the failure when a query cannot be planned. Otherwise the caller waits
+    // until its ask times out, and the cause is only in the log. Unlike fetch, the query is not
+    // validated, so a query without a name clause is explained rather than rejected.
+    try {
+      val context = determineStepSize(metadata, request.context, request.exprs)
+      val druidQueryContext = toDruidQueryContext(request)
+      val explanation = request.exprs
+        .flatMap { expr =>
+          val offset = expr.offset.toMillis
+          val fetchContext =
+            if (offset == 0L) context
+            else {
+              context.copy(context.start - offset, context.end - offset)
+            }
+          val exprStr = expr.toString()
+          toDruidQueries(metadata, druidQueryContext, fetchContext, expr)
+            .map {
+              case (tags, _, q) => Map("data-expr" -> exprStr, "tags" -> tags, "druid-query" -> q)
+            }
+        }
+        .sortWith { (m1, m2) =>
+          m1("data-expr").asInstanceOf[String] < m2("data-expr").asInstanceOf[String]
+        }
+      ref ! explanation
+    } catch {
+      case e: Exception => ref ! Failure(e)
+    }
   }
 
   private def fetchData(ref: ActorRef, request: DataRequest): Unit = {
