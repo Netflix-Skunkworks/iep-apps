@@ -49,7 +49,8 @@ class ForeachApi(config: Config, implicit val actorRefFactory: ActorRefFactory) 
   private val dbRef = actorRefFactory.actorSelection("/user/db")
 
   private def evalGraph(expr: String): List[StyleExpr] = {
-    interpreter.execute(expr).stack.map {
+    // The stack lists the top first, reverse it to keep the order the expressions were written
+    interpreter.execute(expr).stack.reverse.map {
       case ModelDataTypes.PresentationType(e) => e
       case v                                  => throw new MatchError(v)
     }
@@ -69,7 +70,9 @@ class ForeachApi(config: Config, implicit val actorRefFactory: ActorRefFactory) 
           parameters("q".as[String], "in".as[String], "k".as[String].*) { (q, in, ks) =>
             val exprs = evalGraph(q)
             val inQuery = evalQuery(in)
-            val source = rewrite(caller, RewriteEntry(exprs, inQuery, ks.toList, Map.empty))
+            // Repeated parameters are given last first, reverse to keep the order of the uri
+            val keys = ks.toList.reverse
+            val source = rewrite(caller, RewriteEntry(exprs, inQuery, keys, Map.empty))
               .map(entry => ByteString(Json.encode(entry.toItem)))
               .intersperse(ByteString("["), ByteString(","), ByteString("]"))
             val entity = HttpEntity(MediaTypes.`application/json`, source)

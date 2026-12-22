@@ -1,0 +1,98 @@
+/*
+ * Copyright 2014-2026 Netflix, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.netflix.atlas.druid
+
+import com.netflix.atlas.json3.Json
+import com.netflix.atlas.webapi.TagsApi.ListValuesRequest
+import com.netflix.atlas.webapi.TagsApi.ValueListResponse
+import com.typesafe.config.ConfigFactory
+import munit.FunSuite
+import org.apache.pekko.actor.Actor
+import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.actor.Props
+import org.apache.pekko.http.scaladsl.Http
+import org.apache.pekko.http.scaladsl.model.HttpRequest
+import org.apache.pekko.http.scaladsl.model.StatusCodes
+import org.apache.pekko.http.scaladsl.model.Uri
+import org.apache.pekko.http.scaladsl.unmarshalling.Unmarshal
+
+import scala.concurrent.Await
+import scala.concurrent.duration.*
+
+/**
+  * Checks the order of the output of the foreach endpoint. The values of a key are listed by
+  * the `db` actor, which is replaced here with one that answers from a fixed set of values.
+  */
+class ForeachApiSuite extends FunSuite {
+
+  private val config = ConfigFactory.load()
+
+  private implicit val system: ActorSystem = ActorSystem(getClass.getSimpleName, config)
+
+  private val values = Map(
+    "a" -> List("a1", "a2"),
+    "b" -> List("b1", "b2")
+  )
+
+  system.actorOf(
+    Props(new Actor {
+
+      override def receive: Receive = {
+        case ListValuesRequest(tq, _) => sender() ! ValueListResponse(values(tq.key.get))
+      }
+    }),
+    "db"
+  )
+
+  private val server = {
+    val api = new ForeachApi(config, system)
+    Await.result(Http().newServerAt("localhost", 0).bind(api.routes), 10.seconds)
+  }
+
+  override def afterAll(): Unit = {
+    Await.result(server.unbind(), 10.seconds)
+    Await.result(system.terminate(), Duration.Inf)
+    super.afterAll()
+  }
+
+  private def foreach(query: String): List[ForeachApi.Item] = {
+    val uri = Uri(s"http://localhost:${server.localAddress.getPort}/api/v1/foreach?$query")
+    val future = Http().singleRequest(HttpRequest(uri = uri))
+    val response = Await.result(future, 10.seconds)
+    val body = Await.result(Unmarshal(response.entity).to[String], 10.seconds)
+    assertEquals(response.status, StatusCodes.OK, body)
+    Json.decode[List[ForeachApi.Item]](body)
+  }
+
+  test("keys are expanded in the order of the uri") {
+    val items = foreach("q=name,m,:eq,:sum&in=name,m,:eq&k=a&k=b")
+    assertEquals(
+      items.map(_.tags),
+      List(
+        Map("a" -> "a1", "b" -> "b1"),
+        Map("a" -> "a1", "b" -> "b2"),
+        Map("a" -> "a2", "b" -> "b1"),
+        Map("a" -> "a2", "b" -> "b2")
+      )
+    )
+  }
+
+  test("expressions are listed in the order they were written") {
+    val items = foreach("q=name,m,:eq,:sum,name,m,:eq,:count&in=name,m,:eq")
+    assertEquals(items.size, 1)
+    assertEquals(items.head.q, "name,m,:eq,:sum,name,m,:eq,:count")
+  }
+}
