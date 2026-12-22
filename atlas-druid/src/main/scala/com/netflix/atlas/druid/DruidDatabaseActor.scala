@@ -146,6 +146,7 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
       .filter(_ > tq.offset)
       .distinct
       .sorted
+      .take(tq.limit)
     ref ! KeyListResponse(vs)
   }
 
