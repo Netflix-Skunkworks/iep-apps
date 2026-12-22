@@ -109,8 +109,17 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
             client
               .segmentMetadata(query, datasourceIgnoreFailures)
               .filter(_.nonEmpty)
-              .map { rs =>
-                DatasourceMetadata(d, rs.head.toDatasource)
+              .mapConcat { rs =>
+                // The result can be missing what is needed for the conversion, for example the
+                // query granularity. Treat it like a failed request so the other data sources
+                // are still loaded when failures are ignored.
+                try {
+                  List(DatasourceMetadata(d, rs.head.toDatasource))
+                } catch {
+                  case e: Exception if datasourceIgnoreFailures =>
+                    logger.warn(s"failed to convert segment metadata, ignoring data source: $d", e)
+                    Nil
+                }
               }
           }
         Source(sources)
