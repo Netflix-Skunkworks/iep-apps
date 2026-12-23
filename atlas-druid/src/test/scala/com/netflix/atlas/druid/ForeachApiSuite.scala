@@ -16,6 +16,7 @@
 package com.netflix.atlas.druid
 
 import com.netflix.atlas.json3.Json
+import com.netflix.atlas.pekko.RequestHandler
 import com.netflix.atlas.webapi.TagsApi.ListValuesRequest
 import com.netflix.atlas.webapi.TagsApi.ValueListResponse
 import com.typesafe.config.ConfigFactory
@@ -25,8 +26,11 @@ import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.Props
 import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.HttpRequest
+import org.apache.pekko.http.scaladsl.model.StatusCode
 import org.apache.pekko.http.scaladsl.model.StatusCodes
 import org.apache.pekko.http.scaladsl.model.Uri
+import org.apache.pekko.http.scaladsl.server.Directives.*
+import org.apache.pekko.http.scaladsl.server.ExceptionHandler
 import org.apache.pekko.http.scaladsl.unmarshalling.Unmarshal
 
 import scala.concurrent.Await
@@ -57,9 +61,17 @@ class ForeachApiSuite extends FunSuite {
     "db"
   )
 
+  // The handler that is used for the requests of the service, to see the status of a failure
+  private val handler = ExceptionHandler {
+    case t: Throwable => complete(RequestHandler.errorResponse(t))
+  }
+
   private val server = {
     val api = new ForeachApi(config, system)
-    Await.result(Http().newServerAt("localhost", 0).bind(api.routes), 10.seconds)
+    Await.result(
+      Http().newServerAt("localhost", 0).bind(handleExceptions(handler)(api.routes)),
+      10.seconds
+    )
   }
 
   override def afterAll(): Unit = {
@@ -68,12 +80,17 @@ class ForeachApiSuite extends FunSuite {
     super.afterAll()
   }
 
-  private def foreach(query: String): List[ForeachApi.Item] = {
+  private def get(query: String): (StatusCode, String) = {
     val uri = Uri(s"http://localhost:${server.localAddress.getPort}/api/v1/foreach?$query")
     val future = Http().singleRequest(HttpRequest(uri = uri))
     val response = Await.result(future, 10.seconds)
     val body = Await.result(Unmarshal(response.entity).to[String], 10.seconds)
-    assertEquals(response.status, StatusCodes.OK, body)
+    response.status -> body
+  }
+
+  private def foreach(query: String): List[ForeachApi.Item] = {
+    val (status, body) = get(query)
+    assertEquals(status, StatusCodes.OK, body)
     Json.decode[List[ForeachApi.Item]](body)
   }
 
@@ -94,5 +111,17 @@ class ForeachApiSuite extends FunSuite {
     val items = foreach("q=name,m,:eq,:sum,name,m,:eq,:count&in=name,m,:eq")
     assertEquals(items.size, 1)
     assertEquals(items.head.q, "name,m,:eq,:sum,name,m,:eq,:count")
+  }
+
+  test("a graph expression that is empty is a bad request") {
+    val (status, body) = get("q=&in=name,m,:eq")
+    assertEquals(status, StatusCodes.BadRequest, body)
+    assert(body.contains("invalid graph expression"), body)
+  }
+
+  test("a graph expression that is not an expression is a bad request") {
+    val (status, body) = get("q=abc&in=name,m,:eq")
+    assertEquals(status, StatusCodes.BadRequest, body)
+    assert(body.contains("invalid graph expression"), body)
   }
 }

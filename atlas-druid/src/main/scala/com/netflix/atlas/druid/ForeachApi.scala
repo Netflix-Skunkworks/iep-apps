@@ -50,9 +50,11 @@ class ForeachApi(config: Config, implicit val actorRefFactory: ActorRefFactory) 
 
   private def evalGraph(expr: String): List[StyleExpr] = {
     // The stack lists the top first, reverse it to keep the order the expressions were written
-    interpreter.execute(expr).stack.reverse.map {
+    val stack = interpreter.execute(expr).stack
+    if (stack.isEmpty) throw new IllegalArgumentException(s"invalid graph expression: $expr")
+    stack.reverse.map {
       case ModelDataTypes.PresentationType(e) => e
-      case v                                  => throw new MatchError(v)
+      case v => throw new IllegalArgumentException(s"invalid graph expression: $expr ($v)")
     }
   }
 
