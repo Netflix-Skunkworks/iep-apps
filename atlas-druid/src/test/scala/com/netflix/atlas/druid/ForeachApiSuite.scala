@@ -124,4 +124,26 @@ class ForeachApiSuite extends FunSuite {
     assertEquals(status, StatusCodes.BadRequest, body)
     assert(body.contains("invalid graph expression"), body)
   }
+
+  test("an in query that is not part of q is a bad request") {
+    val (status, body) = get("q=name,m,:eq,:sum&in=name,other,:eq&k=a")
+    assertEquals(status, StatusCodes.BadRequest, body)
+    assert(body.contains("not part of q"), body)
+  }
+
+  test("an in query must be a whole query of q, not a part of one") {
+    val (status, body) = get("q=name,m,:eq,c,d,:eq,:and,:sum&in=name,m,:eq&k=a")
+    assertEquals(status, StatusCodes.BadRequest, body)
+    assert(body.contains("not part of q"), body)
+  }
+
+  test("an in query that is a whole query of q is rewritten") {
+    val items = foreach("q=name,m,:eq,c,d,:eq,:and,:sum&in=name,m,:eq,c,d,:eq,:and&k=a")
+    assertEquals(items.map(_.tags), List(Map("a" -> "a1"), Map("a" -> "a2")))
+  }
+
+  test("an in query is not checked when there are no keys") {
+    val items = foreach("q=name,m,:eq,:sum&in=name,other,:eq")
+    assertEquals(items.size, 1)
+  }
 }

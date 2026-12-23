@@ -58,6 +58,18 @@ class ForeachApi(config: Config, implicit val actorRefFactory: ActorRefFactory) 
     }
   }
 
+  private def containsQuery(exprs: List[StyleExpr], query: Query): Boolean = {
+    var found = false
+    exprs.foreach { ds =>
+      ds.rewrite {
+        case q: Query =>
+          if (q == query) found = true
+          q
+      }
+    }
+    found
+  }
+
   private def evalQuery(expr: String): Query = {
     interpreter.execute(expr).stack match {
       case (q: Query) :: Nil => q
@@ -74,6 +86,10 @@ class ForeachApi(config: Config, implicit val actorRefFactory: ActorRefFactory) 
             val inQuery = evalQuery(in)
             // Repeated parameters are given last first, reverse to keep the order of the uri
             val keys = ks.toList.reverse
+            // Otherwise nothing is rewritten and every item has the same expression. Without
+            // keys there is no rewrite and in is not used.
+            if (keys.nonEmpty && !containsQuery(exprs, inQuery))
+              throw new IllegalArgumentException(s"in query is not part of q: $in")
             val source = rewrite(caller, RewriteEntry(exprs, inQuery, keys, Map.empty))
               .map(entry => ByteString(Json.encode(entry.toItem)))
               .intersperse(ByteString("["), ByteString(","), ByteString("]"))
