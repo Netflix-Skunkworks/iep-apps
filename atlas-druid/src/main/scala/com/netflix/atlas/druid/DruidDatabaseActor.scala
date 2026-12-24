@@ -275,7 +275,9 @@ class DruidDatabaseActor(config: Config, service: DruidMetadataService, client: 
           if (druidQueries.nonEmpty) {
             Source(druidQueries.map { q => client.topn(q, token) })
               .flatMapMerge(Int.MaxValue, v => v)
-              .map(_.flatMap(_.values))
+              // The merge needs sorted lists without duplicates and nothing else makes sure
+              // of that, so do not rely on the order of the answer
+              .map(_.flatMap(_.values).distinct.sorted)
               .fold(List.empty[String]) { (vs1, vs2) =>
                 ListHelper.merge(tq.limit, vs1, vs2)
               }
