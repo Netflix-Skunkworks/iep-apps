@@ -21,8 +21,8 @@ import org.apache.pekko.http.scaladsl.model.HttpEntity
 import org.apache.pekko.http.scaladsl.model.MediaTypes
 import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.server.Route
+import org.apache.pekko.stream.scaladsl.Sink
 import org.apache.pekko.stream.scaladsl.Source
-import org.apache.pekko.util.ByteString
 import org.apache.pekko.util.Timeout
 import com.netflix.atlas.pekko.CallerContext
 import com.netflix.atlas.pekko.CustomDirectives.*
@@ -45,6 +45,9 @@ import scala.util.Failure
 class ForeachApi(config: Config, implicit val actorRefFactory: ActorRefFactory) extends WebApi {
 
   private val interpreter = Interpreter(new CustomVocabulary(config).allWords)
+
+  private val maxItems = config.getInt("atlas.druid.foreach-max-items")
+  require(maxItems > 0, "atlas.druid.foreach-max-items must be positive")
 
   private val dbRef = actorRefFactory.actorSelection("/user/db")
 
@@ -90,11 +93,20 @@ class ForeachApi(config: Config, implicit val actorRefFactory: ActorRefFactory) 
             // keys there is no rewrite and in is not used.
             if (keys.nonEmpty && !containsQuery(exprs, inQuery))
               throw new IllegalArgumentException(s"in query is not part of q: $in")
-            val source = rewrite(caller, RewriteEntry(exprs, inQuery, keys, Map.empty))
-              .map(entry => ByteString(Json.encode(entry.toItem)))
-              .intersperse(ByteString("["), ByteString(","), ByteString("]"))
-            val entity = HttpEntity(MediaTypes.`application/json`, source)
-            complete(entity)
+            // The items are collected before the response starts, so a failure to list the
+            // values is an error response and not a body that stops in the middle of an array.
+            // Taking one more than the maximum stops the expansion and tells if it is over.
+            extractMaterializer { implicit mat =>
+              val items = rewrite(caller, RewriteEntry(exprs, inQuery, keys, Map.empty))
+                .map(_.toItem)
+                .take(maxItems + 1L)
+                .runWith(Sink.seq)
+              onSuccess(items) { vs =>
+                if (vs.size > maxItems)
+                  throw new IllegalArgumentException(s"too many items, the maximum is $maxItems")
+                complete(HttpEntity(MediaTypes.`application/json`, Json.encode(vs.toList)))
+              }
+            }
           }
         }
       }
