@@ -19,11 +19,13 @@ import com.netflix.atlas.json3.Json
 import com.netflix.atlas.pekko.RequestHandler
 import com.netflix.atlas.webapi.TagsApi.ListValuesRequest
 import com.netflix.atlas.webapi.TagsApi.ValueListResponse
+import com.typesafe.config.Config
 import com.typesafe.config.ConfigFactory
 import munit.FunSuite
 import org.apache.pekko.actor.Actor
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.actor.Props
+import org.apache.pekko.actor.Status
 import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.HttpRequest
 import org.apache.pekko.http.scaladsl.model.StatusCode
@@ -47,14 +49,19 @@ class ForeachApiSuite extends FunSuite {
   private implicit val system: ActorSystem = ActorSystem(getClass.getSimpleName, config)
 
   private val values = Map(
-    "a" -> List("a1", "a2"),
-    "b" -> List("b1", "b2")
+    "a"         -> List("a1", "a2"),
+    "b"         -> List("b1", "b2"),
+    "c"         -> List("c1", "c2", "c3", "c4"),
+    "nf.region" -> List("ap-northeast-1", "eu-west-1", "us-east-1", "us-west-2"),
+    "big"       -> (1 to 11).map(i => f"v$i%02d").toList
   )
 
   system.actorOf(
     Props(new Actor {
 
       override def receive: Receive = {
+        case ListValuesRequest(tq, _) if tq.key.contains("bad") =>
+          sender() ! Status.Failure(new IllegalStateException("listing failed"))
         case ListValuesRequest(tq, _) => sender() ! ValueListResponse(values(tq.key.get))
       }
     }),
@@ -66,7 +73,7 @@ class ForeachApiSuite extends FunSuite {
     case t: Throwable => complete(RequestHandler.errorResponse(t))
   }
 
-  private val server = {
+  private def bind(config: Config) = {
     val api = new ForeachApi(config, system)
     Await.result(
       Http().newServerAt("localhost", 0).bind(handleExceptions(handler)(api.routes)),
@@ -74,14 +81,22 @@ class ForeachApiSuite extends FunSuite {
     )
   }
 
+  private val server = bind(config)
+
+  // A server that expands to at most 4 items
+  private val limited = bind(
+    ConfigFactory.parseString("atlas.druid.foreach-max-items = 4").withFallback(config)
+  )
+
   override def afterAll(): Unit = {
     Await.result(server.unbind(), 10.seconds)
+    Await.result(limited.unbind(), 10.seconds)
     Await.result(system.terminate(), Duration.Inf)
     super.afterAll()
   }
 
-  private def get(query: String): (StatusCode, String) = {
-    val uri = Uri(s"http://localhost:${server.localAddress.getPort}/api/v1/foreach?$query")
+  private def get(query: String, s: Http.ServerBinding = server): (StatusCode, String) = {
+    val uri = Uri(s"http://localhost:${s.localAddress.getPort}/api/v1/foreach?$query")
     val future = Http().singleRequest(HttpRequest(uri = uri))
     val response = Await.result(future, 10.seconds)
     val body = Await.result(Unmarshal(response.entity).to[String], 10.seconds)
@@ -145,5 +160,41 @@ class ForeachApiSuite extends FunSuite {
   test("an in query is not checked when there are no keys") {
     val items = foreach("q=name,m,:eq,:sum&in=name,other,:eq")
     assertEquals(items.size, 1)
+  }
+
+  test("a failure to list the values after the first item is an error response") {
+    val (status, body) = get("q=name,m,:eq,:sum&in=name,m,:eq&k=a&k=bad")
+    assertNotEquals(status, StatusCodes.OK, body)
+    assert(body.contains("listing failed"), body)
+    assert(!body.startsWith("["), body)
+  }
+
+  test("an expansion at the maximum is listed") {
+    // 2 * 2 = 4 items
+    val (status, body) = get("q=name,m,:eq,:sum&in=name,m,:eq&k=a&k=b", limited)
+    assertEquals(status, StatusCodes.OK, body)
+    assertEquals(Json.decode[List[ForeachApi.Item]](body).size, 4)
+  }
+
+  test("an expansion over the maximum is a bad request") {
+    // 2 * 4 = 8 items
+    val (status, body) = get("q=name,m,:eq,:sum&in=name,m,:eq&k=a&k=c", limited)
+    assertEquals(status, StatusCodes.BadRequest, body)
+    assert(body.contains("too many items"), body)
+  }
+
+  test("the default maximum lists a foreach by region, the use seen in production") {
+    val items = foreach("q=name,m,:eq,:sum,(,nf.region,),:by&in=name,m,:eq&k=nf.region")
+    assertEquals(items.size, 4)
+  }
+
+  test("the default maximum lists a foreach of 11 * 11 items") {
+    val items = foreach("q=name,m,:eq,:sum&in=name,m,:eq&k=big&k=big")
+    assertEquals(items.size, 121)
+  }
+
+  test("the default maximum rejects a foreach of 11 * 11 * 11 items") {
+    val (status, body) = get("q=name,m,:eq,:sum&in=name,m,:eq&k=big&k=big&k=big")
+    assertEquals(status, StatusCodes.BadRequest, body)
   }
 }
