@@ -329,10 +329,24 @@ class SlottingService(
     asgsAvailable = false
     instanceInfoAvailable = false
 
+    // A crawl that finds nothing is more likely an AWS or permissions problem than a region with
+    // no groups or no running instances. Acting on it would deactivate every group (no ASGs) or
+    // drop the slot of every instance (no instances), so leave the table alone. Both crawls run
+    // again before the next round.
+    if (asgs.isEmpty || instanceData.isEmpty) {
+      if (asgs.isEmpty) crawlAsgsErrors.increment()
+      if (instanceData.isEmpty) crawlInstancesErrors.increment()
+      logger.error(
+        s"skip the update of slots, a crawl found nothing: ${asgs.size} asgs, " +
+          s"${instanceData.size} instances"
+      )
+      return
+    }
+
     tableItems().forEach(item => updateSlotsOfItem(item, instanceData))
 
     remainingAsgs.foreach { name =>
-      addItem(name, asgs(name))
+      addItem(name, asgs(name), instanceData)
     }
 
     lastUpdateSlots.set(clock.wallTime)
@@ -437,8 +451,12 @@ class SlottingService(
     }
   }
 
-  private def addItem(name: String, newAsgDetails: AsgDetails): Unit = {
-    val newData = mkNewDataAssignSlots(newAsgDetails, instanceInfo)
+  private def addItem(
+    name: String,
+    newAsgDetails: AsgDetails,
+    instanceData: Map[String, Ec2InstanceDetails]
+  ): Unit = {
+    val newData = mkNewDataAssignSlots(newAsgDetails, instanceData)
     try {
       logger.info(s"assign slots for asg $name")
       ddbClient.putItem(putAsgItemRequest(tableName, name, Gzip.compressString(newData)))

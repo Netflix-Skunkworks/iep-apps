@@ -94,12 +94,19 @@ class UpdateSlotsSuite extends FunSuite with DynamoOps {
     copy
   }
 
-  private def run(table: Table, groups: List[String]): (DefaultRegistry, SlottingService) = {
+  private val instance = Ec2InstanceDetails(None, None, None, None, created, "ami-1", "m5.large")
+
+  private def run(
+    table: Table,
+    groups: List[String],
+    instances: Map[String, Ec2InstanceDetails] = Map("i-1" -> instance)
+  ): (DefaultRegistry, SlottingService) = {
     val registry = new DefaultRegistry()
     val service =
       new SlottingService(ConfigFactory.load(), registry, null, table, null, new SlottingCache())
     service.asgs = groups.map(name => name -> asg(name)).toMap
     service.remainingAsgs = groups.toSet
+    service.instanceInfo = instances
     service.updateSlots()
     (registry, service)
   }
@@ -146,5 +153,23 @@ class UpdateSlotsSuite extends FunSuite with DynamoOps {
     run(table, List("good-v001", "new-v001"))
     assertEquals(table.updated, List("good-v001"))
     assertEquals(table.puts, List("new-v001"))
+  }
+
+  test("a crawl of no groups does not deactivate the groups of the table") {
+    val table = new Table(List(item("a-v001", active = true, data("a-v001"))))
+    val (registry, _) = run(table, Nil)
+    assertEquals(table.updated, Nil)
+    assertEquals(table.puts, Nil)
+    assertEquals(registry.counter("crawl.errors", "id", "asgs").count(), 1L)
+    assertEquals(registry.counter("crawl.errors", "id", "instances").count(), 0L)
+  }
+
+  test("a crawl of no instances does not change the slots of the table") {
+    val table = new Table(List(item("a-v001", active = true, data("a-v001"))))
+    val (registry, _) = run(table, List("a-v001", "new-v001"), Map.empty)
+    assertEquals(table.updated, Nil)
+    assertEquals(table.puts, Nil)
+    assertEquals(registry.counter("crawl.errors", "id", "instances").count(), 1L)
+    assertEquals(registry.counter("crawl.errors", "id", "asgs").count(), 0L)
   }
 }
