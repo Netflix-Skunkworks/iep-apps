@@ -59,10 +59,10 @@ class SlottingService(
   private val apps = config.getStringList("slotting.app-names").asScala.toSet
 
   @volatile
-  private var asgs = Map.empty[String, AsgDetails]
+  private[slotting] var asgs = Map.empty[String, AsgDetails]
 
   @volatile
-  private var remainingAsgs = Set.empty[String]
+  private[slotting] var remainingAsgs = Set.empty[String]
 
   @volatile
   private var asgsAvailable = false
@@ -132,7 +132,7 @@ class SlottingService(
   }
 
   @volatile
-  private var instanceInfo = Map.empty[String, Ec2InstanceDetails]
+  private[slotting] var instanceInfo = Map.empty[String, Ec2InstanceDetails]
 
   @volatile
   private var instanceInfoAvailable = false
@@ -301,28 +301,59 @@ class SlottingService(
     * set of remaining ASGs is updated while updating slots, this operation will be performed after crawling
     * ASGs if the instance data is available.
     */
-  private def updateSlots(): Unit = {
+  private[slotting] def updateSlots(): Unit = {
     // Instance data is updated in another thread. Capture it to ensure there is a consistent copy used for
     // this update operation.
     val instanceData = instanceInfo
     asgsAvailable = false
     instanceInfoAvailable = false
 
-    tableItems().forEach { item =>
-      val name = item.get(Name).s()
-      val active = item.get(Active).bool()
-
-      if (remainingAsgs.contains(name))
-        updateItem(name, item, asgs(name), instanceData)
-      else if (active)
-        deactivateItem(name)
-    }
+    tableItems().forEach(item => updateSlotsOfItem(item, instanceData))
 
     remainingAsgs.foreach { name =>
       addItem(name, asgs(name))
     }
 
     lastUpdateSlots.set(clock.wallTime)
+  }
+
+  private def attribute(item: Item, key: String): AttributeValue = {
+    Option(item.get(key)).getOrElse(throw new IllegalArgumentException(s"no attribute $key"))
+  }
+
+  /**
+    * Update, or deactivate, the group of one item of the table. An item that cannot be read (an
+    * attribute that is missing or of another type, data that does not decode) is logged and
+    * counted in `slots.errors` and left as it is, so one bad row does not stop the update of
+    * every other group. The group is also left out of the ones to add: its row is there, and a
+    * new row for it would overwrite the slots it has.
+    */
+  private[slotting] def updateSlotsOfItem(
+    item: Item,
+    instanceData: Map[String, Ec2InstanceDetails]
+  ): Unit = {
+    val name = Option(item.get(Name)).flatMap(v => Option(v.s()))
+    name match {
+      case None =>
+        logger.error(s"skip item without a name, its attributes are ${item.keySet()}")
+        registry.counter(slotsErrorsId.withTag("asg", "unknown")).increment()
+      case Some(name) =>
+        try {
+          val active = Option(attribute(item, Active).bool()).getOrElse(
+            throw new IllegalArgumentException(s"attribute $Active is not a bool")
+          )
+
+          if (remainingAsgs.contains(name))
+            updateItem(name, item, asgs(name), instanceData)
+          else if (active)
+            deactivateItem(name)
+        } catch {
+          case e: Exception =>
+            logger.error(s"skip item $name: ${e.getMessage}", e)
+            registry.counter(slotsErrorsId.withTag("asg", name)).increment()
+            remainingAsgs = remainingAsgs - name
+        }
+    }
   }
 
   /** Every item of the table. A scan returns one page (at most 1 MB) and the paginator reads the
