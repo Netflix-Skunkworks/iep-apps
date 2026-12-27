@@ -279,6 +279,35 @@ class GroupingSuite extends FunSuite with Grouping {
     assertSlottedAsgDetails(newData, newSlottedASGs)
   }
 
+  test("merge slots - added instances take the lowest unused slots in order") {
+    // A capacity of more than four, where a Set no longer keeps the slots in order
+    val oldSlots = List(0, 2, 5, 7, 9, 11)
+    val oldIds = oldSlots.indices.map(i => s"i-00${i + 1}").toList
+    val addedIds = (1 to 6).map(i => s"i-10$i").toList
+
+    val template = loadSlottedInstanceDetails("/SlottedInstanceDetails-0.json")
+    val oldInstances = oldIds.zip(oldSlots).map {
+      case (id, slot) => template.copy(instanceId = id, slot = slot)
+    }
+    val oldAsgSlotted = mkSlottedASGDetails(oldInstances, desired = 12, max = 12)
+
+    val newAsgDetails = mkASGDetails(
+      (oldIds ++ addedIds).map(id => AsgInstanceDetails(id, "us-west-2a", "InService")),
+      desired = 12,
+      max = 12
+    )
+    val instanceInfo = (oldIds ++ addedIds).map(id => id -> mkEc2(1)).toMap
+
+    val slots = mergeSlots(oldAsgSlotted, newAsgDetails, instanceInfo)
+      .map(i => i.instanceId -> i.slot)
+      .toMap
+
+    // the instances that were there keep their slots
+    assertEquals(oldIds.map(slots), oldSlots)
+    // the added ones take the unused slots, lowest first
+    assertEquals(addedIds.map(slots), List(1, 3, 4, 6, 8, 10))
+  }
+
   test("merge slots - too many instances") {
     val oldAsgInstances = loadASGDetails
 
