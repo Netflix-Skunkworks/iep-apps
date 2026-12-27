@@ -23,6 +23,7 @@ import software.amazon.awssdk.core.SdkBytes
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.BillingMode
 import software.amazon.awssdk.services.dynamodb.model.CreateTableRequest
 import software.amazon.awssdk.services.dynamodb.model.DeleteItemRequest
 import software.amazon.awssdk.services.dynamodb.model.DescribeTableRequest
@@ -32,6 +33,7 @@ import software.amazon.awssdk.services.dynamodb.model.ProvisionedThroughput
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest
+import software.amazon.awssdk.services.dynamodb.model.TableDescription
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest
 import software.amazon.awssdk.services.dynamodb.model.UpdateTableRequest
 
@@ -257,10 +259,14 @@ trait DynamoOps extends StrictLogging {
       .build()
     val table = ddbClient.describeTable(request).table()
 
-    val currentRead = table.provisionedThroughput().readCapacityUnits()
-    val currentWrite = table.provisionedThroughput().writeCapacityUnits()
+    // The capacity of an on-demand table is not provisioned, it reports 0 units, and DynamoDB
+    // refuses to update the throughput of one. Without this the update would fail on every
+    // pass and the service would never start. The summary is missing for a table that has
+    // always been provisioned.
+    val onDemand = Option(table.billingModeSummary())
+      .exists(_.billingMode() == BillingMode.PAY_PER_REQUEST)
 
-    if (currentWrite != desiredWrite || currentRead != desiredRead) {
+    if (!onDemand && capacityDiffers(table, desiredRead, desiredWrite)) {
       val throughput = ProvisionedThroughput
         .builder()
         .readCapacityUnits(desiredRead)
@@ -282,6 +288,16 @@ trait DynamoOps extends StrictLogging {
     }
 
     table.tableStatusAsString()
+  }
+
+  private def capacityDiffers(
+    table: TableDescription,
+    desiredRead: Long,
+    desiredWrite: Long
+  ): Boolean = {
+    val currentRead = table.provisionedThroughput().readCapacityUnits()
+    val currentWrite = table.provisionedThroughput().writeCapacityUnits()
+    currentWrite != desiredWrite || currentRead != desiredRead
   }
 
   private def createTable(
