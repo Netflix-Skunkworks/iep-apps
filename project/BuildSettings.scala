@@ -62,7 +62,7 @@ object BuildSettings {
     Resolver.mavenLocal,
     Resolver.mavenCentral,
     "NetflixOSS Snapshots" at "https://artifacts-oss.netflix.net/maven-oss-snapshots"
-  ) ++ Resolver.sonatypeOssRepos("snapshots")
+  )
 
   def profile: Project => Project = p => {
     p.settings(SonatypeSettings.settings)
