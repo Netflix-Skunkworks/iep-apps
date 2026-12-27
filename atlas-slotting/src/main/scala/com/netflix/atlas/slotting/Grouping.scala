@@ -326,7 +326,11 @@ trait Grouping extends StrictLogging {
 
     // create a new slot map, merging added instances into empty slots
     val addedInstances = newInstances.filterNot(i => oldSlotMap.contains(i.instanceId))
-    val unusedSlots = (0 until newAsgDetails.desiredCapacity).toSet -- oldSlotMap.values
+    // The set of slots is a hash set when desiredCapacity is more than four, whatever number
+    // is left unused, so the slots are sorted to give the lowest unused ones to the added
+    // instances, in the order of the instances
+    val unusedSlots =
+      ((0 until newAsgDetails.desiredCapacity).toSet -- oldSlotMap.values).toList.sorted
     val newSlotMap = oldSlotMap ++ addedInstances.zip(unusedSlots).map {
       case (i, slot) => i.instanceId -> slot
     }
