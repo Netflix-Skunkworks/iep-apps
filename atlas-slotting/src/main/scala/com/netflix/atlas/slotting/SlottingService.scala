@@ -206,24 +206,45 @@ class SlottingService(
     .withId(registry.createId("last.update", "id", "cache"))
     .monitorValue(new AtomicLong(clock.wallTime()), Functions.AGE)
 
-  private def updateCacheTask(): Unit = {
+  private[slotting] def updateCacheTask(): Unit = {
     val request = activeItemsScanRequest(tableName)
+    val previous = slottingCache.asgs
     val updatedAsgs = SortedMap.empty[String, SlottedAsgDetails] ++ ddbClient
       .scanPaginator(request)
       .items()
       .stream()
-      .map { item =>
-        val name = item.get(Name).s()
-        val data =
-          Json.decode[SlottedAsgDetails](Gzip.decompressString(item.get(Data).b().asByteArray()))
-        name -> data
-      }
+      .map(item => cacheEntry(item, previous))
       .toScala(List)
+      .flatten
       .toMap
 
     logger.info(s"replace cache with ${updatedAsgs.size} active asgs")
     slottingCache.asgs = updatedAsgs
     lastUpdateCache.set(clock.wallTime())
+  }
+
+  /**
+    * The entry of the cache for an item. An item that cannot be read is logged and counted in
+    * `slots.errors`, and does not fail the refresh of every other group. It keeps the entry
+    * that the cache had for the group, since the old data is better to serve than none, and
+    * it is replaced as soon as the item can be read.
+    */
+  private def cacheEntry(
+    item: Item,
+    previous: Map[String, SlottedAsgDetails]
+  ): Option[(String, SlottedAsgDetails)] = {
+    val name = Option(item.get(Name)).flatMap(v => Option(v.s()))
+    name.flatMap { name =>
+      try {
+        val data = Gzip.decompressString(attribute(item, Data).b().asByteArray())
+        Some(name -> Json.decode[SlottedAsgDetails](data))
+      } catch {
+        case e: Exception =>
+          logger.error(s"keep the cache of asg $name, its item cannot be read: ${e.getMessage}")
+          registry.counter(slotsErrorsId.withTag("asg", name)).increment()
+          previous.get(name).map(name -> _)
+      }
+    }
   }
 
   private val deletedCount = registry.counter("deleted.count")
