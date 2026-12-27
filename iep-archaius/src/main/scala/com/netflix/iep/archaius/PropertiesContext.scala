@@ -42,6 +42,12 @@ class PropertiesContext(registry: Registry) extends StrictLogging {
     .withName("iep.props.cacheAge")
     .monitorValue(new AtomicLong(clock.wallTime()), Functions.AGE)
 
+  private val skipped = registry.counter("iep.props.rowsSkipped")
+
+  private val abandoned = registry.counter("iep.props.loadsAbandoned")
+  private val failed = registry.counter("iep.props.loadsFailed")
+  private val stale = registry.counter("iep.props.loadsStale")
+
   private val updateLatch = new AtomicReference[CountDownLatch](new CountDownLatch(1))
   private val ref = new AtomicReference[PropList]()
 
@@ -52,6 +58,23 @@ class PropertiesContext(registry: Registry) extends StrictLogging {
     logger.debug(s"properties updated from dynamodb, size = ${props.size}")
     updateLatch.get().countDown()
   }
+
+  /** Record rows of the table that were left out because they are not properties. */
+  def rowsSkipped(n: Int): Unit = {
+    if (n > 0) skipped.increment(n)
+  }
+
+  /** Record a load that ran past the timeout and was replaced by a new one. */
+  def loadAbandoned(): Unit = abandoned.increment()
+
+  /** Record a load that failed, it is tried again on the next tick. */
+  def loadFailed(): Unit = failed.increment()
+
+  /**
+    * Record the result of an abandoned load that was not used: it arrived after a newer load was
+    * published, or it failed.
+    */
+  def loadStale(): Unit = stale.increment()
 
   /**
     * Returns true if properties have been updated at least once. Users of this class should

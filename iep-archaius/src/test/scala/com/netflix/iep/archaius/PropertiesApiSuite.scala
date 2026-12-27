@@ -17,6 +17,7 @@ package com.netflix.iep.archaius
 
 import java.io.StringReader
 import java.util.Properties
+import org.apache.pekko.http.scaladsl.model.HttpHeader
 import org.apache.pekko.http.scaladsl.model.HttpResponse
 import org.apache.pekko.http.scaladsl.model.MediaTypes
 import org.apache.pekko.http.scaladsl.model.StatusCode
@@ -101,5 +102,56 @@ class PropertiesApiSuite extends MUnitRouteSuite {
           List(PropertiesApi.Property("foo-main::a", "foo-main", "a", "b", 12345L))
         )
       }
+  }
+
+  test("invalid asg name is a bad request") {
+    propContext.update(Nil)
+    Get("/api/v1/property?asg=foo%20main") ~> routes ~> check {
+      assertEquals(response.status, StatusCodes.BadRequest)
+    }
+  }
+
+  test("index only answers get") {
+    Get("/") ~> routes ~> check {
+      assertEquals(response.status, StatusCodes.OK)
+    }
+    Post("/") ~> routes ~> check {
+      assertNotEquals(response.status, StatusCodes.OK)
+    }
+  }
+
+  private def prefersJson(accept: String): Boolean = {
+    val h = HttpHeader.parse("accept", accept) match {
+      case HttpHeader.ParsingResult.Ok(h, _) => h
+      case r                                 => fail(s"bad header: $r")
+    }
+    endpoint.prefersJson(Get("/").withHeaders(h))
+  }
+
+  test("accept header: json") {
+    List(
+      "application/json",
+      "application/json;charset=utf-8",
+      "application/json;q=0.9",
+      "application/json;q=1",
+      "Application/JSON",
+      "application/json ; q=1.000",
+      "text/plain;q=0.5, application/json",
+      "application/json, text/plain;q=0.9"
+    ).foreach(v => assert(prefersJson(v), v))
+  }
+
+  test("accept header: properties") {
+    List(
+      "*/*",
+      "text/plain",
+      "application/json;q=0",
+      "text/plain, application/json;q=0.5",
+      "application/json, text/plain",
+      "application/json, text/plain, */*",
+      "application/json;q=0.5, text/plain;q=0.5",
+      "application/xml"
+    ).foreach(v => assert(!prefersJson(v), v))
+    assert(!endpoint.prefersJson(Get("/")))
   }
 }

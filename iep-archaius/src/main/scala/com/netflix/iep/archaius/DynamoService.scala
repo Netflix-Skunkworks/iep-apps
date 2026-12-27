@@ -33,12 +33,15 @@ import scala.concurrent.Future
   * }
   * ```
   */
-class DynamoService(client: DynamoDbClient) extends AbstractService {
+class DynamoService(
+  client: DynamoDbClient,
+  threads: Int = Runtime.getRuntime.availableProcessors
+) extends AbstractService {
 
   private val nextId = new AtomicLong()
 
   private val pool = Executors.newFixedThreadPool(
-    Runtime.getRuntime.availableProcessors(),
+    threads,
     (r: Runnable) => {
       new Thread(r, s"dynamo-db-${nextId.getAndIncrement()}")
     }
