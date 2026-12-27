@@ -80,6 +80,34 @@ class DataSourceValidatorSuite extends FunSuite {
     }
   }
 
+  test("DataSourceInput - only http and https uris with a host are allowed") {
+    val validator = DataSourceValidator(10, validateNoop)
+    val q = "q=name,jvm.gc.pause,:eq,:sum"
+    val allowed = List(s"http://local-dev/api/v1/graph?$q", s"https://local-dev/api/v1/graph?$q")
+    val refused = List(
+      s"api/v1/graph?$q",
+      s"/etc/passwd?$q",
+      s"file:///etc/passwd?$q",
+      s"resource:///reference.conf?$q",
+      s"synthetic://test/?$q",
+      s"ftp://local-dev/api/v1/graph?$q",
+      s"http:///api/v1/graph?$q"
+    )
+    allowed.foreach { uri =>
+      val ds = new DataSource("1", Duration.ofSeconds(10), uri)
+      assert(validator.validate(List(ds)).isRight, uri)
+    }
+    refused.foreach { uri =>
+      val ds = new DataSource("1", Duration.ofSeconds(10), uri)
+      validator.validate(List(ds)) match {
+        case Right(_)     => fail(s"should have been refused: $uri")
+        case Left(errors) =>
+          assertEquals(errors.map(_.id), List("1"), uri)
+          assert(errors.head.error.contains("uri must be http or https with a host"), uri)
+      }
+    }
+  }
+
   test("DataSourceInput - string - invalid json") {
     val stringInvalidJson = "[aa"
     val validator = DataSourceValidator(10, validateNoop)

@@ -54,6 +54,7 @@ class StreamApi(
   private val maxDataSourcesPerSession = config.getInt("atlas.stream.max-datasources-per-session")
   private val maxDataSourcesTotal = config.getInt("atlas.stream.max-datasources-total")
   private val validator = DataSourceValidator(maxDataSourcesPerSession, evaluator.validate)
+  private val validateV1 = DataSourceValidator.remoteOnly(evaluator.validate)
 
   def routes: Route = {
     endpointPath("stream") {
@@ -101,7 +102,7 @@ class StreamApi(
         parseEntity(json[List[String]]) { uris =>
           val results = uris.map { uri =>
             val ds = new Evaluator.DataSource("_", uri)
-            val result = Try(evaluator.validate(ds)) match {
+            val result = Try(validateV1(ds)) match {
               case Success(_) => DiagnosticMessage.info("ok")
               case Failure(e) => DiagnosticMessage.error(e)
             }
