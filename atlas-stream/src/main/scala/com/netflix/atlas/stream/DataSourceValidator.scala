@@ -18,6 +18,8 @@ package com.netflix.atlas.stream
 import com.netflix.atlas.eval.stream.Evaluator.DataSource
 import com.netflix.atlas.eval.stream.Evaluator.DataSources
 import com.netflix.atlas.json3.Json
+import com.typesafe.scalalogging.StrictLogging
+import org.apache.pekko.http.scaladsl.model.Uri
 
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
@@ -27,6 +29,8 @@ import scala.util.Try
 
 // Parse and validation DataSource's
 case class DataSourceValidator(maxDataSourcesPerSession: Int, validateFunc: DataSource => Unit) {
+
+  private val validateRemote = DataSourceValidator.remoteOnly(validateFunc)
 
   def validate(input: String): Either[List[IdAndError], DataSources] = {
     val errorMap = mutable.Map[String, mutable.LinkedHashSet[String]]()
@@ -70,7 +74,7 @@ case class DataSourceValidator(maxDataSourcesPerSession: Int, validateFunc: Data
           }
         }
         // Validate uri
-        Try(validateFunc(ds)) match {
+        Try(validateRemote(ds)) match {
           case Success(_) =>
           case Failure(e) => addError(id, s"invalid uri: ${e.getMessage}", errorMap)
         }
@@ -106,4 +110,32 @@ case class DataSourceValidator(maxDataSourcesPerSession: Int, validateFunc: Data
   }
 
   case class IdAndError(id: String, error: String)
+}
+
+object DataSourceValidator extends StrictLogging {
+
+  /**
+    * Wrap a validation so that it is only run for remote data sources, see `requireRemote`.
+    * Every place that checks the data source of a client has to use this one.
+    */
+  def remoteOnly(validateFunc: DataSource => Unit): DataSource => Unit = { ds =>
+    requireRemote(ds)
+    validateFunc(ds)
+  }
+
+  /**
+    * Clients choose the URIs of their data sources, so only remote ones are allowed. The
+    * evaluator also reads relative paths and `file:` as local files, `resource:` from the
+    * classpath and `synthetic:` as generated data, which are meant for tests and tools and
+    * not for the clients of a service.
+    */
+  def requireRemote(ds: DataSource): Unit = {
+    val uri = Uri(ds.uri)
+    val remote = (uri.scheme == "http" || uri.scheme == "https") && !uri.authority.host.isEmpty
+    if (!remote) {
+      // Only the scheme is logged, the rest of the URI is chosen by the client
+      logger.warn(s"refused data source with scheme '${uri.scheme}'")
+      throw new IllegalArgumentException("uri must be http or https with a host")
+    }
+  }
 }
