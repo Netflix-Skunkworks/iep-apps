@@ -16,7 +16,6 @@
 package com.netflix.atlas.stream
 
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import org.apache.pekko.NotUsed
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.AbruptTerminationException
@@ -29,6 +28,7 @@ import com.netflix.atlas.eval.stream.Evaluator
 import com.netflix.atlas.eval.stream.Evaluator.DataSource
 import com.netflix.atlas.eval.stream.Evaluator.DataSources
 import com.netflix.atlas.eval.stream.Evaluator.MessageEnvelope
+import com.netflix.atlas.stream.EvalService.CapacityLimitException
 import com.netflix.atlas.stream.EvalService.QueueHandler
 import com.netflix.atlas.stream.EvalService.StreamInfo
 import com.netflix.iep.service.AbstractService
@@ -54,13 +54,22 @@ class EvalService(
   private implicit val ec: ExecutionContext = scala.concurrent.ExecutionContext.global
 
   private val registrations = new ConcurrentHashMap[String, StreamInfo]
-  private val numDataSources = new AtomicInteger(0)
+  private val maxDataSourcesTotal = config.getInt("atlas.stream.max-datasources-total")
+
+  // Held while a stream sets its data sources, so that the check against the total limit and
+  // the update of the stream are one step
+  private val updateLock = new Object
 
   private val numDataSourceDistSum = registry.distributionSummary("evalService.numDataSource")
   private val queueSize = config.getInt("atlas.stream.eval-service.queue-size")
 
+  /** Number of data sources of all streams, from the registrations as they are now. */
   def getNumDataSources: Int = {
-    numDataSources.get()
+    registrations.values.asScala.map(numDataSources).sum
+  }
+
+  private def numDataSources(info: StreamInfo): Int = {
+    info.dataSources.fold(0)(_.sources().size())
   }
 
   def getStreams: Map[String, List[DataSource]] = {
@@ -166,24 +175,37 @@ class EvalService(
     }
   }
 
+  /**
+    * Set the data sources of a stream, which replace the ones it had. The total over all
+    * streams is limited by `atlas.stream.max-datasources-total`, and a stream that would go over
+    * it is refused with a `CapacityLimitException` and keeps the data sources it had.
+    */
   def updateDataSources(streamId: String, dataSources: DataSources): Unit = {
     val streamInfo = getStreamInfo(streamId)
     if (streamInfo == null) {
       throw new IllegalStateException(s"stream has not been registered: $streamId")
     }
 
-    streamInfo.dataSources = Some(
-      new DataSources(
-        dataSources
-          .sources()
-          .asScala
-          .map(ds =>
-            // Prefix DataSource id with streamId+"|", for mapping MessageEnvelope to stream later
-            new DataSource(s"$streamId|${ds.id()}", ds.step(), ds.uri())
-          )
-          .asJava
-      )
+    val prefixed = new DataSources(
+      dataSources
+        .sources()
+        .asScala
+        .map(ds =>
+          // Prefix DataSource id with streamId+"|", for mapping MessageEnvelope to stream later
+          new DataSource(s"$streamId|${ds.id()}", ds.step(), ds.uri())
+        )
+        .asJava
     )
+
+    updateLock.synchronized {
+      val others = registrations.asScala.collect {
+        case (id, info) if id != streamId => numDataSources(info)
+      }.sum
+      if (others + prefixed.sources().size() > maxDataSourcesTotal) {
+        throw new CapacityLimitException
+      }
+      streamInfo.dataSources = Some(prefixed)
+    }
   }
 
   protected def getStreamInfo(streamId: String): StreamInfo = {
@@ -196,7 +218,6 @@ class EvalService(
       .flatMap(_.sources().asScala)
       .toSet
       .asJava
-    numDataSources.set(dsSet.size())
     numDataSourceDistSum.record(dsSet.size())
     new DataSources(dsSet)
   }
@@ -205,9 +226,13 @@ class EvalService(
 
 object EvalService {
 
+  /** The total number of data sources of the instance would go over its limit. */
+  class CapacityLimitException
+      extends RuntimeException("Instance capacity limit reached, please retry later")
+
   class StreamInfo(
     val handler: QueueHandler[MessageEnvelope],
-    var dataSources: Option[DataSources] = None
+    @volatile var dataSources: Option[DataSources] = None
   )
 
   class QueueHandler[T](id: String, queue: StreamOps.SourceQueue[T]) extends StrictLogging {

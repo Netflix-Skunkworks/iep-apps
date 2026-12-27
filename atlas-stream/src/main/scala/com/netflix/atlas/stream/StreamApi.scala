@@ -59,7 +59,9 @@ class StreamApi(
   def routes: Route = {
     endpointPath("stream") {
       extractWebSocketUpgrade { upgrade =>
-        if (evalService.getNumDataSources > maxDataSourcesTotal) {
+        // The total is capped by EvalService.updateDataSources, so it never goes over the limit,
+        // and a full instance is the one at the limit
+        if (evalService.getNumDataSources >= maxDataSourcesTotal) {
           complete(
             DiagnosticMessage.error(
               StatusCodes.ServiceUnavailable,

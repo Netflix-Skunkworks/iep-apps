@@ -99,8 +99,13 @@ private[stream] class EvalFlow(
           case Left(errors) =>
             queue.offer(new MessageEnvelope("_", DiagnosticMessage.error(Json.encode(errors))))
           case Right(dss) =>
-            queue.offer(new MessageEnvelope("_", DiagnosticMessage.info("Validation Passed")))
-            evalService.updateDataSources(streamId, dss)
+            try {
+              evalService.updateDataSources(streamId, dss)
+              queue.offer(new MessageEnvelope("_", DiagnosticMessage.info("Validation Passed")))
+            } catch {
+              case e: EvalService.CapacityLimitException =>
+                queue.offer(new MessageEnvelope("_", DiagnosticMessage.error(e.getMessage)))
+            }
         }
         pull(in)
       }

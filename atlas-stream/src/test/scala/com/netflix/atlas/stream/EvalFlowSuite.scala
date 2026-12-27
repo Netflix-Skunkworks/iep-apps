@@ -22,12 +22,13 @@ import com.netflix.atlas.pekko.DiagnosticMessage
 import com.netflix.atlas.eval.stream.Evaluator.DataSource
 import com.netflix.atlas.eval.stream.Evaluator.DataSources
 import com.netflix.atlas.eval.stream.Evaluator.MessageEnvelope
+import com.netflix.atlas.json3.Json
 import com.netflix.spectator.api.NoopRegistry
 import com.typesafe.config.ConfigFactory
 import munit.FunSuite
 
 import scala.concurrent.Await
-import scala.concurrent.duration.Duration
+import scala.concurrent.duration.*
 
 class EvalFlowSuite extends FunSuite {
 
@@ -60,5 +61,26 @@ class EvalFlowSuite extends FunSuite {
     val messageEnvelope = Await.result(future, Duration.Inf)
 
     assertEquals(messageEnvelope.id(), "mockId")
+  }
+
+  test("a stream over the capacity of the instance gets an error") {
+    val limited = ConfigFactory
+      .parseString("atlas.stream.max-datasources-total = 1")
+      .withFallback(config)
+    val evalService = new EvalService(limited, registry, null, system)
+    val twoSources =
+      """[{"id":"a", "step": 10, "uri":"http://local-dev/api/v1/graph?q=name,a,:eq"},
+        |{"id":"b", "step": 10, "uri":"http://local-dev/api/v1/graph?q=name,b,:eq"}]""".stripMargin
+
+    val evalFlow = EvalFlow.createEvalFlow(evalService, DataSourceValidator(10, validateNoop))
+    val future = Source
+      .single(twoSources)
+      .via(evalFlow)
+      .filter(envelope => Json.encode(envelope).contains("capacity limit reached"))
+      .runWith(Sink.head)
+    val messageEnvelope = Await.result(future, 10.seconds)
+
+    assertEquals(messageEnvelope.id(), "_")
+    assert(Json.encode(messageEnvelope).contains("error"))
   }
 }
