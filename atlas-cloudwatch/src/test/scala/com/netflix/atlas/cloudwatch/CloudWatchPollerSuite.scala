@@ -108,20 +108,19 @@ class CloudWatchPollerSuite extends FunSuite with TestKitBase {
     metrics: List[Metric],
     promise: Promise[Done]
   ): Unit = {
+    // Stub listMetrics on the test thread, not from inside the answer, to avoid racing with
+    // other stubbing on the shared mock.
+    val lmr = ListMetricsResponse
+      .builder()
+      .metrics(metrics.toArray*)
+      .build()
+    when(client.listMetrics(any[ListMetricsRequest])).thenReturn(lmr)
     when(client.listMetricsPaginator(req))
       .thenAnswer(new Answer[ListMetricsIterable] {
         override def answer(
           invocation: org.mockito.invocation.InvocationOnMock
         ): ListMetricsIterable = {
           val r = invocation.getArgument(0, classOf[ListMetricsRequest])
-
-          val lmr = ListMetricsResponse
-            .builder()
-            .metrics(metrics.toArray*)
-            .build()
-
-          when(client.listMetrics(any[ListMetricsRequest])).thenReturn(lmr)
-
           new ListMetricsIterable(client, r)
         }
       })
@@ -420,17 +419,18 @@ class CloudWatchPollerSuite extends FunSuite with TestKitBase {
 
     val p1 = Promise[Done]()
 
+    // Stub listMetrics on the test thread, not from inside the answer.
+    val lmr = ListMetricsResponse
+      .builder()
+      .metrics(metrics.toArray*)
+      .build()
+    when(client.listMetrics(any[ListMetricsRequest])).thenReturn(lmr)
     when(client.listMetricsPaginator(req))
       .thenAnswer(new Answer[ListMetricsIterable] {
         override def answer(
           invocation: org.mockito.invocation.InvocationOnMock
         ): ListMetricsIterable = {
           val r = invocation.getArgument(0, classOf[ListMetricsRequest])
-          val lmr = ListMetricsResponse
-            .builder()
-            .metrics(metrics.toArray*)
-            .build()
-          when(client.listMetrics(any[ListMetricsRequest])).thenReturn(lmr)
           new ListMetricsIterable(client, r)
         }
       })
@@ -623,25 +623,29 @@ class CloudWatchPollerSuite extends FunSuite with TestKitBase {
     val promise = Promise[Done]()
 
     // listMetrics returns one metric with MyTag=a
+    // Stub listMetrics on the test thread, not from inside the paginator answer.
+    when(client.listMetrics(any[ListMetricsRequest]))
+      .thenAnswer((invocation: org.mockito.invocation.InvocationOnMock) => {
+        val req = invocation.getArgument(0, classOf[ListMetricsRequest])
+        val metrics = List(
+          Metric
+            .builder()
+            .namespace("AWS/UT1")
+            .metricName(req.metricName())
+            .dimensions(Dimension.builder().name("MyTag").value("a").build())
+            .build()
+        )
+        ListMetricsResponse
+          .builder()
+          .metrics(metrics.toArray*)
+          .build()
+      })
     when(client.listMetricsPaginator(any[ListMetricsRequest]))
       .thenAnswer(new Answer[ListMetricsIterable] {
         override def answer(
           invocation: org.mockito.invocation.InvocationOnMock
         ): ListMetricsIterable = {
           val r = invocation.getArgument(0, classOf[ListMetricsRequest])
-          val metrics = List(
-            Metric
-              .builder()
-              .namespace("AWS/UT1")
-              .metricName(r.metricName())
-              .dimensions(Dimension.builder().name("MyTag").value("a").build())
-              .build()
-          )
-          val lmr = ListMetricsResponse
-            .builder()
-            .metrics(metrics.toArray*)
-            .build()
-          when(client.listMetrics(any[ListMetricsRequest])).thenReturn(lmr)
           new ListMetricsIterable(client, r)
         }
       })
@@ -1062,31 +1066,35 @@ class CloudWatchPollerSuite extends FunSuite with TestKitBase {
     val promise = Promise[Done]()
 
     // listMetrics paginator returns 2 metrics as in mockSuccess, but we mock it ourselves here:
+    // Stub listMetrics on the test thread, not from inside the paginator answer.
+    when(client.listMetrics(any[ListMetricsRequest]))
+      .thenAnswer((invocation: org.mockito.invocation.InvocationOnMock) => {
+        val req = invocation.getArgument(0, classOf[ListMetricsRequest])
+        val metrics = List(
+          Metric
+            .builder()
+            .namespace("AWS/UT1")
+            .metricName(req.metricName())
+            .dimensions(Dimension.builder().name("MyTag").value("a").build())
+            .build(),
+          Metric
+            .builder()
+            .namespace("AWS/UT1")
+            .metricName(req.metricName())
+            .dimensions(Dimension.builder().name("MyTag").value("b").build())
+            .build()
+        )
+        ListMetricsResponse
+          .builder()
+          .metrics(metrics.toArray*)
+          .build()
+      })
     when(client.listMetricsPaginator(any[ListMetricsRequest]))
       .thenAnswer(new Answer[ListMetricsIterable] {
         override def answer(
           invocation: org.mockito.invocation.InvocationOnMock
         ): ListMetricsIterable = {
           val r = invocation.getArgument(0, classOf[ListMetricsRequest])
-          val metrics = List(
-            Metric
-              .builder()
-              .namespace("AWS/UT1")
-              .metricName(r.metricName())
-              .dimensions(Dimension.builder().name("MyTag").value("a").build())
-              .build(),
-            Metric
-              .builder()
-              .namespace("AWS/UT1")
-              .metricName(r.metricName())
-              .dimensions(Dimension.builder().name("MyTag").value("b").build())
-              .build()
-          )
-          val lmr = ListMetricsResponse
-            .builder()
-            .metrics(metrics.toArray*)
-            .build()
-          when(client.listMetrics(any[ListMetricsRequest])).thenReturn(lmr)
           new ListMetricsIterable(client, r)
         }
       })
@@ -1296,7 +1304,9 @@ class CloudWatchPollerSuite extends FunSuite with TestKitBase {
   }
 
   def mockSuccess(): Unit = {
-    when(client.listMetricsPaginator(any[ListMetricsRequest]))
+    // Stub listMetrics here, on the test thread. Stubbing from inside an answer runs on a
+    // poller thread and races with the stubbing of other calls on the shared mock.
+    when(client.listMetrics(any[ListMetricsRequest]))
       .thenAnswer((invocation: org.mockito.invocation.InvocationOnMock) => {
         val req = invocation.getArgument(0, classOf[ListMetricsRequest])
         val metrics = List(
@@ -1313,11 +1323,14 @@ class CloudWatchPollerSuite extends FunSuite with TestKitBase {
             .dimensions(Dimension.builder().name("MyTag").value("b").build())
             .build()
         )
-        val lmr = ListMetricsResponse
+        ListMetricsResponse
           .builder()
           .metrics(metrics.toArray*)
           .build()
-        when(client.listMetrics(any[ListMetricsRequest])).thenReturn(lmr)
+      })
+    when(client.listMetricsPaginator(any[ListMetricsRequest]))
+      .thenAnswer((invocation: org.mockito.invocation.InvocationOnMock) => {
+        val req = invocation.getArgument(0, classOf[ListMetricsRequest])
         new ListMetricsIterable(client, req)
       })
 
