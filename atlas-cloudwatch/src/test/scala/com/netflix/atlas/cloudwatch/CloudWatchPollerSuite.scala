@@ -52,7 +52,12 @@ import scala.jdk.CollectionConverters.SeqHasAsJava
 
 class CloudWatchPollerSuite extends FunSuite with TestKitBase {
 
-  override implicit def system: ActorSystem = ActorSystem("Test")
+  // One system for each test, terminated after it. A poller schedules its polling loops on the
+  // system in its constructor and has no way to stop them, so a system that is never terminated
+  // leaves them running (and calling the mocks) for the rest of the JVM.
+  private var actorSystem: ActorSystem = _
+
+  override implicit def system: ActorSystem = actorSystem
 
   private val timestamp = Instant.ofEpochMilli(BaseCloudWatchMetricsProcessorSuite.ts)
   private val account = "123456789012"
@@ -70,7 +75,15 @@ class CloudWatchPollerSuite extends FunSuite with TestKitBase {
   private val config = ConfigFactory.load()
   private val rules: CloudWatchRules = new CloudWatchRules(config)
 
+  override def afterEach(context: AfterEach): Unit = {
+    if (actorSystem != null) {
+      Await.result(actorSystem.terminate(), 30.seconds)
+      actorSystem = null
+    }
+  }
+
   override def beforeEach(context: BeforeEach): Unit = {
+    actorSystem = ActorSystem("Test")
     registry = new DefaultRegistry()
     processor = mock(classOf[CloudWatchMetricsProcessor])
     leaderStatus = mock(classOf[LeaderStatus])
