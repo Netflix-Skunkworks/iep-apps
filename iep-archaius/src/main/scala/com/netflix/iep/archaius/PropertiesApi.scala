@@ -23,8 +23,10 @@ import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.model.HttpEntity
 import org.apache.pekko.http.scaladsl.model.HttpRequest
 import org.apache.pekko.http.scaladsl.model.HttpResponse
+import org.apache.pekko.http.scaladsl.model.MediaType
 import org.apache.pekko.http.scaladsl.model.MediaTypes
 import org.apache.pekko.http.scaladsl.model.StatusCodes
+import org.apache.pekko.http.scaladsl.model.headers.Accept
 import org.apache.pekko.http.scaladsl.server.Route
 import com.netflix.atlas.pekko.CustomDirectives.*
 import com.netflix.atlas.pekko.WebApi
@@ -48,9 +50,24 @@ class PropertiesApi(
       get {
         parameter("asg") { asg =>
           extractRequest { request =>
-            val cluster = Names.parseName(asg).getCluster
-            if (propContext.initialized) {
-              val props = propContext.getClusterProps(cluster)
+            val cluster = Option(Names.parseName(asg).getCluster)
+            if (cluster.isEmpty) {
+              complete(
+                HttpResponse(
+                  StatusCodes.BadRequest,
+                  entity = HttpEntity(
+                    MediaTypes.`application/json`,
+                    Json.encode(
+                      Map(
+                        "type"    -> "error",
+                        "message" -> s"invalid asg name '$asg', expected cluster-vNNN or cluster"
+                      )
+                    )
+                  )
+                )
+              )
+            } else if (propContext.initialized) {
+              val props = propContext.getClusterProps(cluster.get)
               complete(encode(request, props))
             } else {
               complete(HttpResponse(StatusCodes.ServiceUnavailable))
@@ -60,17 +77,40 @@ class PropertiesApi(
       }
     } ~
     pathEndOrSingleSlash {
-      complete(
-        HttpResponse(
-          StatusCodes.OK,
-          entity = HttpEntity(MediaTypes.`application/json`, Json.encode(index))
+      get {
+        complete(
+          HttpResponse(
+            StatusCodes.OK,
+            entity = HttpEntity(MediaTypes.`application/json`, Json.encode(index))
+          )
         )
-      )
+      }
     }
   }
 
+  /**
+    * JSON if the client accepts `application/json` more than `text/plain`, so a tie, such as
+    * `application/json, text/plain`, keeps the properties file the clients got before. Only
+    * ranges whose main type is not a wildcard count, so the match-everything range and no
+    * header at all get the properties file as before. A range with a wildcard subtype for
+    * the application main type does count for JSON. The header is read as a list of media
+    * ranges with quality values, so parameters such as `charset` and `q`, the case of the
+    * name and several headers all work.
+    */
+  private[archaius] def prefersJson(request: HttpRequest): Boolean = {
+    val ranges = request.headers.collect { case a: Accept => a.mediaRanges }.flatten
+    def quality(mt: MediaType): Float = {
+      ranges
+        .collect { case r if r.matches(mt) && !r.isWildcard => r.qValue }
+        .maxOption
+        .getOrElse(0.0f)
+    }
+    val json = quality(MediaTypes.`application/json`)
+    json > 0.0f && json > quality(MediaTypes.`text/plain`)
+  }
+
   private def encode(request: HttpRequest, props: List[PropertiesApi.Property]): HttpResponse = {
-    val useJson = request.headers.exists(h => h.is("accept") && h.value == "application/json")
+    val useJson = prefersJson(request)
     if (useJson) {
       HttpResponse(
         StatusCodes.OK,

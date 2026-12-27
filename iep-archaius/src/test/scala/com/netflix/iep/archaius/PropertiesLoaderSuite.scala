@@ -28,71 +28,244 @@ import munit.FunSuite
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
 import scala.concurrent.Await
 import scala.concurrent.duration.Duration
 
+/**
+  * Each test has its own loader, context and mock so that nothing is shared between tests. The
+  * refresh interval is an hour, so the only ticks are the ones the tests send, and every wait is
+  * on a latch or on a condition with a deadline, never a fixed sleep.
+  */
 class PropertiesLoaderSuite extends FunSuite with TestKitBase with ImplicitSender {
 
   implicit val system: ActorSystem = ActorSystem()
 
-  private val config: Config = ConfigFactory.parseString("""
-      |netflix.iep.archaius.table = "test"
-    """.stripMargin)
+  private val waitSeconds = 20L
 
-  private val clock = new ManualClock()
-  private val registry = new DefaultRegistry(clock)
-  private val propContext = new PropertiesContext(registry)
-
-  private val ddb = new MockDynamoDB
-  private val service = new DynamoService(ddb.client)
-
-  private val items = newItems("foo-main", Map("a" -> "b", "1" -> "2"))
-  items.addAll(newItems("bar-main", Map("c" -> "d")))
-
-  ddb.scanResponse = ScanResponse
-    .builder()
-    .items(items)
-    .build()
-
-  private val ref = TestActorRef(new PropertiesLoader(config, propContext, service))
+  private val gates = new java.util.concurrent.ConcurrentLinkedQueue[CountDownLatch]()
 
   override def afterAll(): Unit = {
+    // Let any scan that a test left hanging finish
+    gates.forEach(_.countDown())
     Await.result(system.terminate(), Duration.Inf)
   }
 
-  private def waitForUpdate(): Unit = {
-    val latch = propContext.latch
-    ref ! PropertiesLoader.Tick
-    latch.await()
+  private class Fixture(loadTimeout: String = "1h") {
+
+    val config: Config = ConfigFactory.parseString(s"""
+        |netflix.iep.archaius.table = "test"
+        |netflix.iep.archaius.refresh-interval = 1h
+        |netflix.iep.archaius.load-timeout = $loadTimeout
+      """.stripMargin)
+
+    val registry = new DefaultRegistry(new ManualClock())
+    val propContext = new PropertiesContext(registry)
+    val ddb = new MockDynamoDB
+    // A pool that does not depend on the machine: hung scans hold threads
+    val service = new DynamoService(ddb.client, 4)
+    val ref = TestActorRef(new PropertiesLoader(config, propContext, service))
+
+    def respond(items: Items): Unit = {
+      ddb.scanResponse = ScanResponse.builder().items(items).build()
+    }
+
+    def counter(name: String): Long = registry.counter(name).count()
+
+    /** Send a tick and wait for the properties to be updated by the load it starts. */
+    def tickAndAwaitUpdate(): Unit = {
+      val latch = propContext.latch
+      ref ! PropertiesLoader.Tick
+      assert(latch.await(waitSeconds, TimeUnit.SECONDS), "properties were not updated")
+    }
+
+    /** Make the first scan block until the returned latch is released. */
+    def hangFirstScan(): (CountDownLatch, AtomicInteger) = {
+      val gate = new CountDownLatch(1)
+      gates.add(gate)
+      val scans = new AtomicInteger()
+      ddb.onScan = () => if (scans.getAndIncrement() == 0) gate.await(waitSeconds, TimeUnit.SECONDS)
+      (gate, scans)
+    }
+  }
+
+  private def eventually(description: String)(condition: => Boolean): Unit = {
+    val deadline = System.nanoTime() + waitSeconds * 1_000_000_000L
+    while (!condition && System.nanoTime() < deadline) Thread.sleep(5)
+    assert(condition, s"timed out waiting for: $description")
+  }
+
+  private def prop(cluster: String, key: String, value: String) = {
+    PropertiesApi.Property(s"$cluster::$key", cluster, key, value, 12345L)
+  }
+
+  private def initialItems(): Items = {
+    val items = newItems("foo-main", Map("a" -> "b", "1" -> "2"))
+    items.addAll(newItems("bar-main", Map("c" -> "d")))
+    items
+  }
+
+  private def badRow(id: String, data: AttributeValue): AttrMap = {
+    val m = new java.util.HashMap[String, AttributeValue]()
+    m.put("id", AttributeValue.builder().s(id).build())
+    m.put("data", data)
+    m
   }
 
   test("init") {
-    waitForUpdate()
-    assert(propContext.initialized)
+    val f = new Fixture()
+    f.respond(initialItems())
+    assert(!f.propContext.initialized)
+    f.tickAndAwaitUpdate()
+    assert(f.propContext.initialized)
     assertEquals(
-      propContext.getAll,
-      List(
-        PropertiesApi.Property("foo-main::a", "foo-main", "a", "b", 12345L),
-        PropertiesApi.Property("foo-main::1", "foo-main", "1", "2", 12345L),
-        PropertiesApi.Property("bar-main::c", "bar-main", "c", "d", 12345L)
-      )
+      f.propContext.getAll,
+      List(prop("foo-main", "a", "b"), prop("foo-main", "1", "2"), prop("bar-main", "c", "d"))
     )
   }
 
   test("update") {
+    val f = new Fixture()
+    f.respond(initialItems())
+    f.tickAndAwaitUpdate()
+
     val items = newItems("foo-main", Map("a" -> "b"))
     items.addAll(newItems("bar-main", Map("c" -> "d")))
-    ddb.scanResponse = ScanResponse.builder().items(items).build()
+    f.respond(items)
+    f.tickAndAwaitUpdate()
 
-    waitForUpdate()
+    assertEquals(f.propContext.getAll, List(prop("foo-main", "a", "b"), prop("bar-main", "c", "d")))
+  }
 
-    assertEquals(
-      propContext.getAll,
-      List(
-        PropertiesApi.Property("foo-main::a", "foo-main", "a", "b", 12345L),
-        PropertiesApi.Property("bar-main::c", "bar-main", "c", "d", 12345L)
-      )
-    )
+  test("bad row is skipped") {
+    val f = new Fixture()
+    val items = newItems("foo-main", Map("a" -> "b"))
+    items.add(badRow("bad-main::x", AttributeValue.builder().s("{not json").build()))
+    items.add(badRow("bad-main::y", AttributeValue.builder().n("1").build()))
+    items.addAll(newItems("bar-main", Map("c" -> "d")))
+    f.respond(items)
+
+    f.tickAndAwaitUpdate()
+
+    assertEquals(f.propContext.getAll, List(prop("foo-main", "a", "b"), prop("bar-main", "c", "d")))
+    assertEquals(f.counter("iep.props.rowsSkipped"), 2L)
+  }
+
+  test("all rows bad keeps the previous properties") {
+    val f = new Fixture()
+    f.respond(initialItems())
+    f.tickAndAwaitUpdate()
+    val expected = f.propContext.getAll
+
+    val items = new java.util.ArrayList[AttrMap]()
+    items.add(badRow("bad-main::x", AttributeValue.builder().s("{not json").build()))
+    f.respond(items)
+    f.ref ! PropertiesLoader.Tick
+
+    eventually("the bad row to be counted") { f.counter("iep.props.rowsSkipped") == 1L }
+    assertEquals(f.propContext.getAll, expected)
+  }
+
+  test("failed load is tried again on the next tick") {
+    val f = new Fixture()
+    f.respond(initialItems())
+    val scans = new AtomicInteger()
+    f.ddb.onScan = () => {
+      if (scans.getAndIncrement() == 0) throw new RuntimeException("dynamodb is down")
+    }
+
+    f.ref ! PropertiesLoader.Tick
+    // The failure is handled as a message, the next tick is only accepted after that
+    eventually("the failure to be handled") { f.counter("iep.props.loadsFailed") == 1L }
+    f.tickAndAwaitUpdate()
+
+    assertEquals(scans.get(), 2)
+    assertEquals(f.propContext.getAll.size, 3)
+  }
+
+  test("tick is skipped while a load is running") {
+    val f = new Fixture()
+    f.respond(initialItems())
+    val (gate, scans) = f.hangFirstScan()
+
+    f.ref ! PropertiesLoader.Tick
+    eventually("the scan to start") { scans.get() == 1 }
+    // Ticks are handled on this thread, so these have been decided when the send returns
+    f.ref ! PropertiesLoader.Tick
+    f.ref ! PropertiesLoader.Tick
+    assertEquals(scans.get(), 1)
+
+    val latch = f.propContext.latch
+    gate.countDown()
+    assert(latch.await(waitSeconds, TimeUnit.SECONDS), "properties were not updated")
+    assertEquals(scans.get(), 1)
+    assertEquals(f.counter("iep.props.loadsAbandoned"), 0L)
+  }
+
+  test("hung load is abandoned and the next one recovers") {
+    val f = new Fixture(loadTimeout = "100ms")
+    f.respond(initialItems())
+    val (gate, scans) = f.hangFirstScan()
+
+    // Keep ticking, as the scheduler does, until a load gets through
+    val latch = f.propContext.latch
+    val deadline = System.nanoTime() + waitSeconds * 1_000_000_000L
+    while (latch.getCount > 0 && System.nanoTime() < deadline) {
+      f.ref ! PropertiesLoader.Tick
+      latch.await(20, TimeUnit.MILLISECONDS)
+    }
+    assertEquals(latch.getCount, 0L)
+    assert(scans.get() >= 2)
+    assert(f.counter("iep.props.loadsAbandoned") >= 1L)
+    val expected = f.propContext.getAll
+    assertEquals(expected.size, 3)
+
+    // The hung call returns at last, with a different answer that must not be used
+    f.respond(newItems("stale-main", Map("x" -> "y")))
+    gate.countDown()
+    eventually("the late result to be ignored") { f.counter("iep.props.loadsStale") >= 1L }
+    assertEquals(f.propContext.getAll, expected)
+  }
+
+  test("slow load that was abandoned is used if it is the newest to finish") {
+    val f = new Fixture(loadTimeout = "100ms")
+    f.respond(initialItems())
+    val scans = new AtomicInteger()
+    val gate1 = new CountDownLatch(1)
+    val gate2 = new CountDownLatch(1)
+    gates.add(gate1)
+    gates.add(gate2)
+    f.ddb.onScan = () => {
+      scans.getAndIncrement() match {
+        case 0 => gate1.await(waitSeconds, TimeUnit.SECONDS)
+        case 1 => gate2.await(waitSeconds, TimeUnit.SECONDS)
+        case _ => ()
+      }
+    }
+
+    // Tick until the first load is abandoned, which starts the second
+    val deadline = System.nanoTime() + waitSeconds * 1_000_000_000L
+    while (f.counter("iep.props.loadsAbandoned") == 0L && System.nanoTime() < deadline) {
+      f.ref ! PropertiesLoader.Tick
+      Thread.sleep(20)
+    }
+    eventually("the second scan to start") { scans.get() == 2 }
+    assert(!f.propContext.initialized)
+
+    // The first scan finishes while the second still hangs: nothing newer is coming
+    val latch = f.propContext.latch
+    gate1.countDown()
+    assert(latch.await(waitSeconds, TimeUnit.SECONDS), "the slow load was not used")
+    assertEquals(f.propContext.getAll.size, 3)
+    assertEquals(f.counter("iep.props.loadsStale"), 0L)
+
+    // Once the second is published, the first is older and is not used again
+    val latch2 = f.propContext.latch
+    gate2.countDown()
+    assert(latch2.await(waitSeconds, TimeUnit.SECONDS))
   }
 
   private def newItems(cluster: String, props: Map[String, String]): Items = {

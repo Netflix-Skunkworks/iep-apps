@@ -26,12 +26,17 @@ import java.lang.reflect.Proxy
 
 class MockDynamoDB extends InvocationHandler {
 
-  var scanResponse: ScanResponse = _
+  @volatile var scanResponse: ScanResponse = _
+
+  /** Called at the start of each scan, can block to simulate a call that hangs. */
+  @volatile var onScan: () => Unit = () => ()
 
   override def invoke(proxy: Any, method: Method, args: Array[AnyRef]): AnyRef = {
     val client = proxy.asInstanceOf[DynamoDbClient]
     method.getName match {
-      case "scan"          => scanResponse
+      case "scan" =>
+        onScan()
+        scanResponse
       case "scanPaginator" => new ScanIterable(client, args(0).asInstanceOf[ScanRequest])
       case _               => throw new UnsupportedOperationException(method.toString)
     }
