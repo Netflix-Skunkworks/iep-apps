@@ -123,10 +123,16 @@ trait DynamoOps extends StrictLogging {
       .build()
   }
 
+  /** Add the row of a group that has none. The put is conditional on there being no row of that
+    * name, so a row that another instance of the service added since the table was scanned is
+    * not written over with new slots.
+    */
   def putAsgItemRequest(table: String, name: String, newData: Array[Byte]): PutItemRequest = {
     PutItemRequest
       .builder()
       .tableName(table)
+      .conditionExpression("attribute_not_exists(#n)")
+      .expressionAttributeNames(createNameMap("#n" -> Name))
       .item(
         createValueMap(
           Name      -> string(name),

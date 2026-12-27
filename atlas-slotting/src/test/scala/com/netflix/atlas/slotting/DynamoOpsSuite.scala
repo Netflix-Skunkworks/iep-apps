@@ -38,7 +38,10 @@ class DynamoOpsSuite extends FunSuite with DynamoOps {
   test("new asg item") {
     val newData =
       Gzip.compressString("""{"name": "atlas_app-main-all-v001", "desiredCapacity": 3}""")
-    val item = putAsgItemRequest("test", "atlas_app-main-all-v001", newData).item()
+    val request = putAsgItemRequest("test", "atlas_app-main-all-v001", newData)
+    assertEquals(request.conditionExpression(), "attribute_not_exists(#n)")
+    assertEquals(request.expressionAttributeNames().get("#n"), Name)
+    val item = request.item()
     assert(item.containsKey(Name))
     assert(item.containsKey(Data))
     assert(item.containsKey(Active))
