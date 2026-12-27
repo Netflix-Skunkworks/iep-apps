@@ -308,26 +308,31 @@ class SlottingService(
     asgsAvailable = false
     instanceInfoAvailable = false
 
-    val request = ScanRequest.builder().tableName(tableName).build()
-    ddbClient
-      .scan(request)
-      .items()
-      .stream()
-      .forEach { item =>
-        val name = item.get(Name).s()
-        val active = item.get(Active).bool()
+    tableItems().forEach { item =>
+      val name = item.get(Name).s()
+      val active = item.get(Active).bool()
 
-        if (remainingAsgs.contains(name))
-          updateItem(name, item, asgs(name), instanceData)
-        else if (active)
-          deactivateItem(name)
-      }
+      if (remainingAsgs.contains(name))
+        updateItem(name, item, asgs(name), instanceData)
+      else if (active)
+        deactivateItem(name)
+    }
 
     remainingAsgs.foreach { name =>
       addItem(name, asgs(name))
     }
 
     lastUpdateSlots.set(clock.wallTime)
+  }
+
+  /** Every item of the table. A scan returns one page (at most 1 MB) and the paginator reads the
+    * rest, so a group is only missing from here if it is not in the table. Taking the first page
+    * only would make the groups on later pages look new, and they would get their slots assigned
+    * again from 0.
+    */
+  private[slotting] def tableItems(): java.util.stream.Stream[Item] = {
+    val request = ScanRequest.builder().tableName(tableName).build()
+    ddbClient.scanPaginator(request).items().stream()
   }
 
   private val slotsChangedId = registry.createId("slots.changed")
