@@ -28,6 +28,7 @@ import software.amazon.awssdk.services.autoscaling.AutoScalingClient
 import software.amazon.awssdk.services.autoscaling.model.DescribeAutoScalingGroupsRequest
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest
 import software.amazon.awssdk.services.ec2.Ec2Client
 import software.amazon.awssdk.services.ec2.model.DescribeInstancesRequest
@@ -360,8 +361,8 @@ class SlottingService(
     * Update, or deactivate, the group of one item of the table. An item that cannot be read (an
     * attribute that is missing or of another type, data that does not decode) is logged and
     * counted in `slots.errors` and left as it is, so one bad row does not stop the update of
-    * every other group. The group is also left out of the ones to add: its row is there, and a
-    * new row for it would overwrite the slots it has.
+    * every other group. The group is also left out of the ones to add: its row is there, so the
+    * conditional put of a new row for it would only be refused.
     */
   private[slotting] def updateSlotsOfItem(
     item: Item,
@@ -462,6 +463,10 @@ class SlottingService(
       ddbClient.putItem(putAsgItemRequest(tableName, name, Gzip.compressString(newData)))
       registry.counter(slotsChangedId.withTag("asg", name)).increment()
     } catch {
+      case _: ConditionalCheckFailedException =>
+        // Another instance of the service added the row after the scan. Its slots stand, and
+        // the next round merges into them.
+        logger.info(s"item $name was added by another writer, keep it")
       case e: IllegalArgumentException =>
         logger.error(s"failed to assign slots, not updating item $name: $newData", e)
         registry.counter(slotsErrorsId.withTag("asg", name)).increment()

@@ -24,6 +24,7 @@ import munit.FunSuite
 import software.amazon.awssdk.core.SdkBytes
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException
 import software.amazon.awssdk.services.dynamodb.model.PutItemRequest
 import software.amazon.awssdk.services.dynamodb.model.PutItemResponse
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest
@@ -38,10 +39,11 @@ class UpdateSlotsSuite extends FunSuite with DynamoOps {
   private type Item = java.util.Map[String, AttributeValue]
 
   /** A table with one page that records what is written to it. */
-  private class Table(items: List[Item]) extends DynamoDbClient {
+  private class Table(items: List[Item], taken: Set[String] = Set.empty) extends DynamoDbClient {
 
     var updated = List.empty[String]
     var puts = List.empty[String]
+    var conditions = List.empty[String]
 
     override def serviceName(): String = "dynamodb"
 
@@ -57,7 +59,11 @@ class UpdateSlotsSuite extends FunSuite with DynamoOps {
     }
 
     override def putItem(request: PutItemRequest): PutItemResponse = {
-      puts = puts :+ request.item().get(Name).s()
+      val name = request.item().get(Name).s()
+      conditions = conditions :+ request.conditionExpression()
+      // a row of that name that was added after the scan: the condition of the put fails
+      if (taken.contains(name)) throw ConditionalCheckFailedException.builder().build()
+      puts = puts :+ name
       PutItemResponse.builder().build()
     }
   }
@@ -171,5 +177,16 @@ class UpdateSlotsSuite extends FunSuite with DynamoOps {
     assertEquals(table.puts, Nil)
     assertEquals(registry.counter("crawl.errors", "id", "instances").count(), 1L)
     assertEquals(registry.counter("crawl.errors", "id", "asgs").count(), 0L)
+  }
+
+  test("a group is added only if there is still no row of that name") {
+    val table =
+      new Table(List(item("good-v001", active = true, data("good-v001"))), Set("late-v001"))
+    val (registry, _) = run(table, List("good-v001", "late-v001", "new-v001"))
+    // the put of the group whose row appeared after the scan is refused and is not an error
+    assertEquals(table.puts, List("new-v001"))
+    assertEquals(table.conditions, List("attribute_not_exists(#n)", "attribute_not_exists(#n)"))
+    assertEquals(registry.counter("dynamodb.errors").count(), 0L)
+    assertEquals(errors(registry, "late-v001"), 0L)
   }
 }
