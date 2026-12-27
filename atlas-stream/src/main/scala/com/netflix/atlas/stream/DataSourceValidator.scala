@@ -29,7 +29,7 @@ import scala.util.Try
 case class DataSourceValidator(maxDataSourcesPerSession: Int, validateFunc: DataSource => Unit) {
 
   def validate(input: String): Either[List[IdAndError], DataSources] = {
-    val errorMap = mutable.Map[String, mutable.Set[String]]()
+    val errorMap = mutable.Map[String, mutable.LinkedHashSet[String]]()
     var dataSourceList: List[DataSource] = List.empty[DataSource]
     try {
       dataSourceList = Json.decode[List[DataSource]](input)
@@ -46,7 +46,7 @@ case class DataSourceValidator(maxDataSourcesPerSession: Int, validateFunc: Data
 
   private def validate(
     dataSourceList: List[DataSource],
-    errorMap: mutable.Map[String, mutable.Set[String]]
+    errorMap: mutable.Map[String, mutable.LinkedHashSet[String]]
   ): Either[List[IdAndError], DataSources] = {
 
     // Validate size limit first
@@ -92,7 +92,7 @@ case class DataSourceValidator(maxDataSourcesPerSession: Int, validateFunc: Data
   private def addError(
     id: String,
     value: String,
-    errorMap: mutable.Map[String, mutable.Set[String]]
+    errorMap: mutable.Map[String, mutable.LinkedHashSet[String]]
   ): Unit = {
     val normalizedId =
       if (id == null) {
@@ -102,7 +102,7 @@ case class DataSourceValidator(maxDataSourcesPerSession: Int, validateFunc: Data
       } else {
         id
       }
-    errorMap.getOrElseUpdate(normalizedId, mutable.Set[String]()) += value
+    errorMap.getOrElseUpdate(normalizedId, mutable.LinkedHashSet[String]()) += value
   }
 
   case class IdAndError(id: String, error: String)
