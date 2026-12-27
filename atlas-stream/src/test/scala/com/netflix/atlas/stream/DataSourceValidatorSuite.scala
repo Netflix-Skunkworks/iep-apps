@@ -16,6 +16,7 @@
 package com.netflix.atlas.stream
 
 import com.netflix.atlas.eval.stream.Evaluator.DataSource
+import java.time.Duration
 import munit.FunSuite
 
 class DataSourceValidatorSuite extends FunSuite {
@@ -58,6 +59,24 @@ class DataSourceValidatorSuite extends FunSuite {
         assertEquals(errors.head.id, "1")
         assert(errors.last.error.contains("validate error"))
         assertEquals(errors.last.id, "2")
+    }
+  }
+
+  test("DataSourceInput - string - errors of an id are in the order they were found") {
+    val uri = "http://local-dev/api/v1/graph?q=name,jvm.gc.pause,:eq,:sum&step=10s"
+    // Each of the checks fails for the id, in the order of the checks
+    val validator = DataSourceValidator(10, _ => throw new Exception("bad uri"))
+    val ds = new DataSource("1", Duration.ofSeconds(10), uri)
+    for (_ <- 1 to 5) {
+      validator.validate(List(ds, ds)) match {
+        case Right(_)     => fail("validation should have failed")
+        case Left(errors) =>
+          assertEquals(errors.map(_.id), List("1"))
+          assertEquals(
+            errors.head.error,
+            "invalid uri: bad uri; id cannot be duplicated"
+          )
+      }
     }
   }
 
