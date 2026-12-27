@@ -15,8 +15,6 @@
  */
 package com.netflix.atlas.stream
 
-import java.time.Duration
-
 import org.apache.pekko.http.scaladsl.model.HttpEntity
 import org.apache.pekko.http.scaladsl.model.HttpResponse
 import org.apache.pekko.http.scaladsl.model.MediaTypes
@@ -102,7 +100,7 @@ class StreamApi(
       post {
         parseEntity(json[List[String]]) { uris =>
           val results = uris.map { uri =>
-            val ds = new Evaluator.DataSource("_", Duration.ZERO, uri)
+            val ds = new Evaluator.DataSource("_", uri)
             val result = Try(evaluator.validate(ds)) match {
               case Success(_) => DiagnosticMessage.info("ok")
               case Failure(e) => DiagnosticMessage.error(e)

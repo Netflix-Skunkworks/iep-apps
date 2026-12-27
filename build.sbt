@@ -136,6 +136,7 @@ lazy val `atlas-stream` = project
     Dependencies.log4jCore,
     Dependencies.log4jSlf4j,
 
+    Dependencies.atlasPekkoTestkit % "test",
     Dependencies.pekkoHttpTestkit % "test",
     Dependencies.pekkoTestkit % "test",
     Dependencies.munit % "test"
