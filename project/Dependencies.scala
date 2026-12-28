@@ -13,7 +13,7 @@ object Dependencies {
     val scala      = "3.9.0"
     val servo      = "0.13.2"
     val slf4j      = "2.0.20"
-    val spectator  = "1.10.9"
+    val spectator  = "1.10.13"
     val spring     = "7.0.10"
     val springBoot = "4.1.2"
     val avroV      = "1.12.2"
@@ -79,6 +79,7 @@ object Dependencies {
   val snappy             = "org.xerial.snappy" % "snappy-java" % "1.1.10.12"
   val spectatorApi       = "com.netflix.spectator" % "spectator-api" % spectator
   val spectatorAws2      = "com.netflix.spectator" % "spectator-ext-aws2" % spectator
+  val spectatorIpc       = "com.netflix.spectator" % "spectator-ext-ipc" % spectator
   val spectatorAtlas     = "com.netflix.spectator" % "spectator-reg-atlas" % spectator
   val spectatorLog4j     = "com.netflix.spectator" % "spectator-ext-log4j2" % spectator
   val spectatorM2        = "com.netflix.spectator" % "spectator-reg-metrics2" % spectator

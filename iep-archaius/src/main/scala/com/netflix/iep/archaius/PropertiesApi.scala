@@ -31,7 +31,7 @@ import org.apache.pekko.http.scaladsl.server.Route
 import com.netflix.atlas.pekko.CustomDirectives.*
 import com.netflix.atlas.pekko.WebApi
 import com.netflix.atlas.json3.Json
-import com.netflix.frigga.Names
+import com.netflix.spectator.ipc.ServerGroup
 
 class PropertiesApi(
   val propContext: PropertiesContext,
@@ -50,7 +50,8 @@ class PropertiesApi(
       get {
         parameter("asg") { asg =>
           extractRequest { request =>
-            val cluster = Option(Names.parseName(asg).getCluster)
+            val group = ServerGroup.parse(asg)
+            val cluster = if (group.isValid) Option(group.cluster()) else None
             if (cluster.isEmpty) {
               complete(
                 HttpResponse(
