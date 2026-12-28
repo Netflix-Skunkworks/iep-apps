@@ -43,12 +43,18 @@ class PropertiesLoader(config: Config, propContext: PropertiesContext, dynamoSer
   import scala.concurrent.duration.*
   import scala.concurrent.ExecutionContext.Implicits.global
 
-  context.system.scheduler.scheduleAtFixedRate(
+  private[archaius] val ticks = context.system.scheduler.scheduleAtFixedRate(
     refreshInterval.toNanos.nanos,
     refreshInterval.toNanos.nanos,
     self,
     PropertiesLoader.Tick
   )
+
+  override def postStop(): Unit = {
+    // Without this a restarted actor would leave the schedule of the old one running
+    ticks.cancel()
+    super.postStop()
+  }
 
   // State is only touched from `receive`. A load that is still running when the next tick
   // arrives is skipped, unless it has run past the timeout: a scan that never returns (a
@@ -133,10 +139,14 @@ class PropertiesLoader(config: Config, propContext: PropertiesContext, dynamoSer
     * Decode the rows. A row that is not a property is logged and counted, but does not stop
     * the other rows from loading: otherwise one bad row would keep every cluster on the last
     * good list. Returns the properties and the number of rows skipped.
+    *
+    * If several rows have the same cluster and key, the one with the newest timestamp is kept.
+    * The scan has no order, so without this the row that wins would depend on what DynamoDB
+    * returned last.
     */
   private def process(items: List[AttrMap]): (PropList, Int) = {
     var skipped = 0
-    val props = items.flatMap { item =>
+    val decoded = items.flatMap { item =>
       try {
         Option(item.get("data")).map(v => Json.decode[PropertiesApi.Property](v.s()))
       } catch {
@@ -147,17 +157,39 @@ class PropertiesLoader(config: Config, propContext: PropertiesContext, dynamoSer
           None
       }
     }
-    (props, skipped)
+    (PropertiesLoader.newest(decoded), skipped)
   }
 
   private def rowId(item: AttrMap): String = {
-    Option(item.get("id")).map(_.s()).getOrElse("unknown")
+    // Atlas Deploy writes the key of the row as `name`
+    Option(item.get("name")).orElse(Option(item.get("id"))).map(_.s()).getOrElse("unknown")
   }
 }
 
 object PropertiesLoader {
 
   case object Tick
+
+  /**
+    * Keep one property for each cluster and key: the newest timestamp. For the same timestamp
+    * the larger value is kept, so the choice does not depend on the order of the rows. The
+    * order of the first appearance of each key is kept.
+    */
+  private[archaius] def newest(props: PropList): PropList = {
+    val best =
+      scala.collection.mutable.LinkedHashMap.empty[(String, String), PropertiesApi.Property]
+    // A row can decode with a null value, treat it as the smallest so it cannot throw here and
+    // stop the update of every cluster
+    def value(p: PropertiesApi.Property): String = if (p.value == null) "" else p.value
+    props.foreach { p =>
+      best.updateWith((p.cluster, p.key)) {
+        case Some(o) if o.timestamp > p.timestamp                                       => Some(o)
+        case Some(o) if o.timestamp == p.timestamp && value(o).compareTo(value(p)) >= 0 => Some(o)
+        case _                                                                          => Some(p)
+      }
+    }
+    best.values.toList
+  }
 
   /** Result of the scan of a generation, sent back to the actor so its state is only used by `receive`. */
   case class Loaded(generation: Long, result: Try[List[AttrMap]])
