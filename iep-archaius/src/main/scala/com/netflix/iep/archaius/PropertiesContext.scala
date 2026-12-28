@@ -15,10 +15,13 @@
  */
 package com.netflix.iep.archaius
 
+import java.io.StringWriter
+import java.util.Properties
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+import com.netflix.atlas.json3.Json
 import com.netflix.spectator.api.Functions
 import com.netflix.spectator.api.Registry
 import com.netflix.spectator.api.patterns.PolledMeter
@@ -49,12 +52,14 @@ class PropertiesContext(registry: Registry) extends StrictLogging {
   private val stale = registry.counter("iep.props.loadsStale")
 
   private val updateLatch = new AtomicReference[CountDownLatch](new CountDownLatch(1))
-  private val ref = new AtomicReference[PropList]()
+  private val ref = new AtomicReference[PropertiesContext.Snapshot]()
 
   /** Update the properties cache for this context. */
   def update(props: PropList): Unit = {
+    // Build the index first so a failure leaves the cache age growing rather than hiding it
+    val snapshot = PropertiesContext.Snapshot(props)
     lastUpdateTime.set(clock.wallTime())
-    ref.set(props)
+    ref.set(snapshot)
     logger.debug(s"properties updated from dynamodb, size = ${props.size}")
     updateLatch.get().countDown()
   }
@@ -83,15 +88,76 @@ class PropertiesContext(registry: Registry) extends StrictLogging {
   def initialized: Boolean = ref.get != null
 
   /** Return all properties. */
-  def getAll: PropList = ref.get
+  def getAll: PropList = ref.get.all
 
-  /** Return all properties for the specified cluster. */
-  def getClusterProps(cluster: String): PropList = ref.get.filter(_.cluster == cluster)
+  /** Return all properties for the specified cluster, sorted by key. */
+  def getClusterProps(cluster: String): PropList = getCluster(cluster).props
+
+  /**
+    * Return the properties for the specified cluster with the encoded bodies. The result is
+    * looked up in an index that is built when the properties are updated.
+    */
+  def getCluster(cluster: String): PropertiesContext.ClusterProps = {
+    ref.get.clusters.getOrElse(cluster, PropertiesContext.ClusterProps.empty)
+  }
 
   /** Used for testing. This returns a latch that will get updated along with properties. */
   private[archaius] def latch: CountDownLatch = {
     val latch = new CountDownLatch(1)
     updateLatch.set(latch)
     latch
+  }
+}
+
+object PropertiesContext {
+
+  /** Properties of one cluster, and the bodies for them that are built when first needed. */
+  final class ClusterProps(val props: PropList) {
+
+    /** Body for `Accept: application/json`. */
+    lazy val json: String = Json.encode(props)
+
+    /**
+      * Body in the properties file format. The keys are sorted and the line with the time is
+      * left out, so the body is the same for the same properties, on every request and every
+      * instance.
+      */
+    lazy val text: String = {
+      val ps = new Properties
+      props.foreach(p => ps.setProperty(p.key, p.value))
+      val writer = new StringWriter()
+      ps.store(writer, s"count: ${ps.size}")
+      dropDateLine(writer.toString)
+    }
+  }
+
+  object ClusterProps {
+    val empty: ClusterProps = new ClusterProps(Nil)
+  }
+
+  /** All properties and the index by cluster. */
+  private[archaius] case class Snapshot(all: PropList, clusters: Map[String, ClusterProps])
+
+  private[archaius] object Snapshot {
+
+    def apply(all: PropList): Snapshot = {
+      // Sorted by key so the JSON body does not depend on the order of the scan, the sort is
+      // stable so rows with the same key keep their order
+      val clusters = all
+        .groupBy(_.cluster)
+        .map { case (cluster, props) => cluster -> new ClusterProps(props.sortBy(_.key)) }
+      Snapshot(all, clusters)
+    }
+  }
+
+  /**
+    * `Properties.store` writes the comment and then a line with the current time. Remove the
+    * second line.
+    */
+  private[archaius] def dropDateLine(str: String): String = {
+    val e1 = str.indexOf('\n')
+    val e2 = if (e1 < 0) -1 else str.indexOf('\n', e1 + 1)
+    if (e2 >= 0 && str.startsWith("#", e1 + 1)) str.substring(0, e1 + 1) + str.substring(e2 + 1)
+    else str
   }
 }

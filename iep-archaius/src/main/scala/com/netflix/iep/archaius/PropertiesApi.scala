@@ -15,8 +15,6 @@
  */
 package com.netflix.iep.archaius
 
-import java.io.StringWriter
-import java.util.Properties
 import org.apache.pekko.actor.ActorRefFactory
 import org.apache.pekko.http.scaladsl.model.HttpCharsets
 import org.apache.pekko.http.scaladsl.server.Directives.*
@@ -68,8 +66,7 @@ class PropertiesApi(
                 )
               )
             } else if (propContext.initialized) {
-              val props = propContext.getClusterProps(cluster.get)
-              complete(encode(request, props))
+              complete(encode(request, propContext.getCluster(cluster.get)))
             } else {
               complete(HttpResponse(StatusCodes.ServiceUnavailable))
             }
@@ -110,23 +107,15 @@ class PropertiesApi(
     json > 0.0f && json > quality(MediaTypes.`text/plain`)
   }
 
-  private def encode(request: HttpRequest, props: List[PropertiesApi.Property]): HttpResponse = {
-    val useJson = prefersJson(request)
-    if (useJson) {
+  private def encode(request: HttpRequest, props: PropertiesContext.ClusterProps): HttpResponse = {
+    if (prefersJson(request)) {
       HttpResponse(
         StatusCodes.OK,
-        entity = HttpEntity(MediaTypes.`application/json`, Json.encode(props))
+        entity = HttpEntity(MediaTypes.`application/json`, props.json)
       )
     } else {
-      val ps = new Properties
-      props.foreach { p =>
-        ps.setProperty(p.key, p.value)
-      }
-      val writer = new StringWriter()
-      ps.store(writer, s"count: ${ps.size}")
-      writer.close()
       val entity =
-        HttpEntity(MediaTypes.`text/plain`.toContentType(HttpCharsets.`UTF-8`), writer.toString)
+        HttpEntity(MediaTypes.`text/plain`.toContentType(HttpCharsets.`UTF-8`), props.text)
       HttpResponse(StatusCodes.OK, entity = entity)
     }
   }

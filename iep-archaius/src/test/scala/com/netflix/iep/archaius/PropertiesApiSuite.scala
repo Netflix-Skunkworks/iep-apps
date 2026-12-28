@@ -85,6 +85,60 @@ class PropertiesApiSuite extends MUnitRouteSuite {
     }
   }
 
+  private def plain(asg: String): String = {
+    var body = ""
+    Get(s"/api/v1/property?asg=$asg") ~> routes ~> check {
+      assertEquals(response.status, StatusCodes.OK)
+      body = responseAs[String]
+    }
+    body
+  }
+
+  test("properties body is the same for the same properties") {
+    val props = List(
+      PropertiesApi.Property("foo-main::z", "foo-main", "z", "1", 1L),
+      PropertiesApi.Property("bar-main::c", "bar-main", "c", "d", 1L),
+      PropertiesApi.Property("foo-main::a", "foo-main", "a", "2", 1L),
+      PropertiesApi.Property("foo-main::m.k", "foo-main", "m.k", "3", 1L)
+    )
+    propContext.update(props)
+    val first = plain("foo-main-v001")
+    // `Properties.store` uses the system clock, not `clock`, so wait for the date line to change
+    Thread.sleep(1100L)
+    propContext.update(props.reverse)
+    val second = plain("foo-main-v002")
+    assertEquals(second, first)
+    assertEquals(first.linesIterator.toList, List("#count: 3", "a=2", "m.k=3", "z=1"))
+  }
+
+  test("json body is sorted by key") {
+    propContext.update(
+      List(
+        PropertiesApi.Property("foo-main::z", "foo-main", "z", "1", 1L),
+        PropertiesApi.Property("foo-main::a", "foo-main", "a", "2", 1L)
+      )
+    )
+    Get("/api/v1/property?asg=foo-main-v001") ~>
+      addHeader(Accept(MediaTypes.`application/json`)) ~>
+      routes ~>
+      check {
+        val props = Json.decode[List[PropertiesApi.Property]](responseAs[String])
+        assertEquals(props.map(_.key), List("a", "z"))
+      }
+  }
+
+  test("a cluster with no properties has an empty body") {
+    propContext.update(List(PropertiesApi.Property("foo-main::a", "foo-main", "a", "b", 1L)))
+    assertEquals(plain("other-main-v001"), "#count: 0\n")
+    assertEquals(propContext.getClusterProps("other-main"), Nil)
+  }
+
+  test("dropDateLine") {
+    assertEquals(PropertiesContext.dropDateLine("#c\n#date\na=b\n"), "#c\na=b\n")
+    assertEquals(PropertiesContext.dropDateLine("#c\r\n#date\r\na=b\r\n"), "#c\r\na=b\r\n")
+    assertEquals(PropertiesContext.dropDateLine("a=b\n"), "a=b\n")
+  }
+
   test("json response") {
     propContext.update(
       List(
