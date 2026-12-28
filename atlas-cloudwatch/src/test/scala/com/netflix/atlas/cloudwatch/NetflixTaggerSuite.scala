@@ -76,6 +76,30 @@ class NetflixTaggerSuite extends FunSuite {
     assertEquals(tagger(dimensions), expected)
   }
 
+  test("invalid names do not get naming convention tags") {
+    val cfg = ConfigFactory.parseString("""
+        |extractors = []
+        |mappings = [
+        |  {
+        |    name = "AutoScalingGroupName"
+        |    alias = "nf.asg"
+        |  }
+        |]
+        |common-tags = []
+        |netflix-keys = ["nf.asg"]
+        |valid-tag-characters = "-._A-Za-z0-9"
+        |valid-tag-value-characters = []
+      """.stripMargin)
+
+    List("", "-stack-v001", "app-stack-v001 ", "app^stack").foreach { name =>
+      val dims = List(Dimension.builder().name("AutoScalingGroupName").value(name).build())
+      val tagged = new NetflixTagger(cfg)(dims)
+      assertEquals(tagged.get("nf.app"), None, name)
+      assertEquals(tagged.get("nf.cluster"), None, name)
+      assertEquals(tagged.get("nf.stack"), None, name)
+    }
+  }
+
   test("fix tags") {
     val cfg = ConfigFactory.parseResources("reference.conf").resolve()
     val tagger = new NetflixTagger(cfg.getConfig("atlas.cloudwatch.tagger"))

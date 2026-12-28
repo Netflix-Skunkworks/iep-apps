@@ -46,7 +46,6 @@ lazy val `atlas-cloudwatch` = project
     Dependencies.aws2CloudWatch,
     Dependencies.aws2CloudWatchLogs,
     Dependencies.aws2Config,
-    Dependencies.frigga,
     Dependencies.iepDynConfig,
     Dependencies.iepSpring,
     Dependencies.iepSpringAws2,
@@ -61,6 +60,7 @@ lazy val `atlas-cloudwatch` = project
     Dependencies.protobuf,
     Dependencies.spectatorAtlas,
     Dependencies.spectatorApi,
+    Dependencies.spectatorIpc,
     Dependencies.springBootAutoconfigure,
 
     Dependencies.atlasPekkoTestkit % "test",
