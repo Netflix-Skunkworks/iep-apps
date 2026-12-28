@@ -56,8 +56,10 @@ class PropertiesContext(registry: Registry) extends StrictLogging {
 
   /** Update the properties cache for this context. */
   def update(props: PropList): Unit = {
+    // Build the index first so a failure leaves the cache age growing rather than hiding it
+    val snapshot = PropertiesContext.Snapshot(props)
     lastUpdateTime.set(clock.wallTime())
-    ref.set(PropertiesContext.Snapshot(props))
+    ref.set(snapshot)
     logger.debug(s"properties updated from dynamodb, size = ${props.size}")
     updateLatch.get().countDown()
   }

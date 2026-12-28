@@ -103,7 +103,8 @@ class PropertiesApiSuite extends MUnitRouteSuite {
     )
     propContext.update(props)
     val first = plain("foo-main-v001")
-    clock.setWallTime(clock.wallTime() + 61000L)
+    // `Properties.store` uses the system clock, not `clock`, so wait for the date line to change
+    Thread.sleep(1100L)
     propContext.update(props.reverse)
     val second = plain("foo-main-v002")
     assertEquals(second, first)
