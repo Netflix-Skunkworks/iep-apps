@@ -28,7 +28,8 @@ class ReduceStepTimeSeq(ts: TimeSeq, val step: Long) extends TimeSeq {
   def dsType: DsType = ts.dsType
 
   def apply(timestamp: Long): Double = {
-    val t = timestamp / ts.step * ts.step
-    ts(t + ts.step)
+    // A timestamp is the end of its interval, so a time in (kS, (k+1)S] reads the value at
+    // (k+1)S. A time that is a multiple of the original step reads its own value.
+    ts(Math.ceilDiv(timestamp, ts.step) * ts.step)
   }
 }
