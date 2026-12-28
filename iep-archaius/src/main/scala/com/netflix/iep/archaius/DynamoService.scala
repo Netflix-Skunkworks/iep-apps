@@ -16,6 +16,7 @@
 package com.netflix.iep.archaius
 
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicLong
 import com.netflix.iep.service.AbstractService
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient
@@ -50,7 +51,13 @@ class DynamoService(
 
   override def startImpl(): Unit = ()
 
-  override def stopImpl(): Unit = ()
+  override def stopImpl(): Unit = pool.shutdown()
 
-  def execute[T](task: DynamoDbClient => T): Future[T] = Future(task(client))(ec)
+  def execute[T](task: DynamoDbClient => T): Future[T] = {
+    try Future(task(client))(ec)
+    catch {
+      // The pool is shut down when the service stops
+      case e: RejectedExecutionException => Future.failed(e)
+    }
+  }
 }

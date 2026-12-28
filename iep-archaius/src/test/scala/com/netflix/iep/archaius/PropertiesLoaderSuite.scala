@@ -47,10 +47,12 @@ class PropertiesLoaderSuite extends FunSuite with TestKitBase with ImplicitSende
   private val waitSeconds = 20L
 
   private val gates = new java.util.concurrent.ConcurrentLinkedQueue[CountDownLatch]()
+  private val services = new java.util.concurrent.ConcurrentLinkedQueue[DynamoService]()
 
   override def afterAll(): Unit = {
     // Let any scan that a test left hanging finish
     gates.forEach(_.countDown())
+    services.forEach(_.stopImpl())
     Await.result(system.terminate(), Duration.Inf)
   }
 
@@ -67,6 +69,7 @@ class PropertiesLoaderSuite extends FunSuite with TestKitBase with ImplicitSende
     val ddb = new MockDynamoDB
     // A pool that does not depend on the machine: hung scans hold threads
     val service = new DynamoService(ddb.client, 4)
+    services.add(service)
     val ref = TestActorRef(new PropertiesLoader(config, propContext, service))
 
     def respond(items: Items): Unit = {
@@ -266,6 +269,67 @@ class PropertiesLoaderSuite extends FunSuite with TestKitBase with ImplicitSende
     val latch2 = f.propContext.latch
     gate2.countDown()
     assert(latch2.await(waitSeconds, TimeUnit.SECONDS))
+  }
+
+  private def timed(cluster: String, key: String, value: String, ts: Long): AttrMap = {
+    val prop = PropertiesApi.Property(s"$cluster::$key", cluster, key, value, ts)
+    val m = new java.util.HashMap[String, AttributeValue]()
+    m.put("id", AttributeValue.builder().s(prop.id).build())
+    m.put("data", AttributeValue.builder().s(Json.encode(prop)).build())
+    m
+  }
+
+  test("newest timestamp wins for rows with the same cluster and key, whatever the order") {
+    val rows = List(
+      timed("foo-main", "a", "old", 100L),
+      timed("foo-main", "a", "new", 300L),
+      timed("foo-main", "a", "mid", 200L),
+      timed("foo-main", "b", "x", 100L),
+      timed("bar-main", "a", "other", 50L)
+    )
+    List(rows, rows.reverse).foreach { order =>
+      val f = new Fixture()
+      val items = new java.util.ArrayList[AttrMap]()
+      order.foreach(items.add)
+      f.respond(items)
+      f.tickAndAwaitUpdate()
+      val got = f.propContext.getAll.map(p => (p.cluster, p.key, p.value)).toSet
+      assertEquals(
+        got,
+        Set(("foo-main", "a", "new"), ("foo-main", "b", "x"), ("bar-main", "a", "other"))
+      )
+    }
+  }
+
+  test("same timestamp keeps the larger value, whatever the order") {
+    val a = PropertiesApi.Property("foo::k", "foo", "k", "1", 5L)
+    val b = PropertiesApi.Property("foo::k", "foo", "k", "2", 5L)
+    assertEquals(PropertiesLoader.newest(List(a, b)), List(b))
+    assertEquals(PropertiesLoader.newest(List(b, a)), List(b))
+  }
+
+  test("same timestamp with a null value does not throw") {
+    val a = PropertiesApi.Property("foo::k", "foo", "k", null, 5L)
+    val b = PropertiesApi.Property("foo::k", "foo", "k", "2", 5L)
+    assertEquals(PropertiesLoader.newest(List(a, b)), List(b))
+    assertEquals(PropertiesLoader.newest(List(b, a)), List(b))
+  }
+
+  test("stopping the actor cancels the schedule") {
+    // The schedule sends to the actor reference, which stays the same when the actor is
+    // restarted, so a schedule that is not cancelled would tick twice after a restart
+    val f = new Fixture()
+    val loader = f.ref.underlyingActor
+    assert(!loader.ticks.isCancelled)
+    system.stop(f.ref)
+    eventually("the schedule to be cancelled") { loader.ticks.isCancelled }
+  }
+
+  test("a stopped dynamo service fails the call and does not throw") {
+    val f = new Fixture()
+    f.service.stopImpl()
+    val result = Await.ready(f.service.execute(_ => 1), Duration(waitSeconds, "s"))
+    assert(result.value.get.isFailure)
   }
 
   private def newItems(cluster: String, props: Map[String, String]): Items = {
