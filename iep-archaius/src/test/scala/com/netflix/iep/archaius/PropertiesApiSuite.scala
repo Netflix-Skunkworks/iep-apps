@@ -111,6 +111,29 @@ class PropertiesApiSuite extends MUnitRouteSuite {
     }
   }
 
+  test("empty, no application, and bad characters are a bad request") {
+    propContext.update(Nil)
+    List("", "-main-v001", "foo-main-v001%20", "foo%0Amain", "foo%2Fmain").foreach { asg =>
+      Get(s"/api/v1/property?asg=$asg") ~> routes ~> check {
+        assertEquals(response.status, StatusCodes.BadRequest, asg)
+      }
+    }
+  }
+
+  test("cluster name without a sequence") {
+    propContext.update(
+      List(
+        PropertiesApi.Property("foo-main::a", "foo-main", "a", "b", 12345L)
+      )
+    )
+    List("foo-main", "foo-main-v001", "foo-main-v123456").foreach { asg =>
+      Get(s"/api/v1/property?asg=$asg") ~> routes ~> check {
+        assertEquals(response.status, StatusCodes.OK, asg)
+        assert(responseAs[String].contains("a=b"), asg)
+      }
+    }
+  }
+
   test("index only answers get") {
     Get("/") ~> routes ~> check {
       assertEquals(response.status, StatusCodes.OK)

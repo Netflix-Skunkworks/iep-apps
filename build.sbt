@@ -119,6 +119,7 @@ lazy val `atlas-slotting` = project
     Dependencies.log4jCore,
     Dependencies.log4jSlf4j,
     Dependencies.spectatorAws2,
+    Dependencies.spectatorIpc,
 
     Dependencies.pekkoHttpTestkit % "test",
     Dependencies.pekkoTestkit % "test",
@@ -147,7 +148,6 @@ lazy val `iep-archaius` = project
   .settings(libraryDependencies ++= Seq(
     Dependencies.atlasSpringPekko,
     Dependencies.aws2DynamoDB,
-    Dependencies.frigga,
     Dependencies.iepDynConfig,
     Dependencies.iepSpring,
     Dependencies.iepSpringAws2,
@@ -155,6 +155,7 @@ lazy val `iep-archaius` = project
     Dependencies.log4jCore,
     Dependencies.log4jSlf4j,
     Dependencies.spectatorAws2,
+    Dependencies.spectatorIpc,
 
     Dependencies.pekkoHttpTestkit % "test",
     Dependencies.pekkoTestkit % "test",
@@ -167,7 +168,6 @@ lazy val `iep-lwc-bridge` = project
   .settings(libraryDependencies ++= Seq(
     Dependencies.atlasCore,
     Dependencies.atlasSpringPekko,
-    Dependencies.frigga,
     Dependencies.iepDynConfig,
     Dependencies.iepSpring,
     Dependencies.iepSpringAtlas,
