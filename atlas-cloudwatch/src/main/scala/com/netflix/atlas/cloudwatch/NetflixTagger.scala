@@ -15,13 +15,13 @@
  */
 package com.netflix.atlas.cloudwatch
 
-import com.netflix.frigga.Names
+import com.netflix.spectator.ipc.ServerGroup
 import com.typesafe.config.Config
 import software.amazon.awssdk.services.cloudwatch.model.Dimension
 
 /**
-  * Tag the datapoints using Frigga to extract app and cluster information based
-  * on naming conventions used by Spinnaker and Asgard.
+  * Tag the datapoints using the spectator `ServerGroup` parser to extract app and cluster
+  * information based on naming conventions used by Spinnaker and Asgard.
   */
 class NetflixTagger(config: Config) extends DefaultTagger(config) {
 
@@ -40,12 +40,14 @@ class NetflixTagger(config: Config) extends DefaultTagger(config) {
     keys.foreach { k =>
       baseTags.get(k) match {
         case Some(v) =>
-          val name = Names.parseName(v)
-          resultTags ++= List(
-            opt("nf.app", name.getApp),
-            opt("nf.cluster", name.getCluster),
-            opt("nf.stack", name.getStack)
-          ).flatten
+          val group = ServerGroup.parse(v)
+          if (group.isValid) {
+            resultTags ++= List(
+              opt("nf.app", group.app),
+              opt("nf.cluster", group.cluster),
+              opt("nf.stack", group.stack)
+            ).flatten
+          }
         case None =>
           // Only add default values if the keys are not already set
           if (!resultTags.contains("nf.app")) resultTags("nf.app") = "cloudwatch"
